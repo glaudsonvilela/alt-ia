@@ -185,6 +185,13 @@ def read_video(store, metadata, visual, api_key, progress, checkpoint, audio_bat
         pcm_start = 0
         pcm_end = 0
         batch_seconds = max(60, min(600, int(audio_batch_seconds)))
+        # High-bitrate recordings can transfer hundreds of MB per five-minute
+        # window. Keep their reads small enough for the network timeout while
+        # retaining multi-minute turns and per-minute checkpoints.
+        bytes_per_second = float(metadata.get('byte_size', 0)) / duration
+        if bytes_per_second > 0:
+            budget_seconds = max(60, int((64 * 1024 * 1024) / bytes_per_second / 60) * 60)
+            batch_seconds = min(batch_seconds, budget_seconds)
         for offset in range(math.ceil(audio_seconds/60)*60, math.ceil(duration), 60):
             end = min(offset + 60, duration)
             text = pending.get('text') if pending.get('offset') == offset else None

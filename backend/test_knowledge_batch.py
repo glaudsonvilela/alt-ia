@@ -7,6 +7,22 @@ from knowledge_transcribe import read_video
 
 
 class BatchTest(unittest.TestCase):
+    def test_high_bitrate_video_uses_short_reads_without_skipping_audio(self):
+        progress = dict(duration=420, has_audio=True, has_video=False,
+                        audio_seconds=300, seconds=0, audio_sections=['saved']*5)
+        calls = []
+        def process(args, **kwargs):
+            start = float(args[args.index('-ss')+1])
+            duration = float(args[args.index('-t')+1])
+            calls.append((start, duration))
+            return SimpleNamespace(stdout=b'\x01\x00'*round(duration*16000))
+        with patch('knowledge_transcribe.media_bridge', return_value=nullcontext('local')), \
+             patch('knowledge_transcribe.subprocess.run', side_effect=process), \
+             patch('knowledge_transcribe.transcribe_pcm', return_value='speech') as speech:
+            read_video(None, {'byte_size':840000000}, Mock(), '', progress, lambda s,b:None)
+        self.assertEqual(calls, [(300,60),(360,60)])
+        self.assertEqual(speech.call_count, 2)
+
     def test_resumed_batch_preserves_all_minutes_and_fractional_tail(self):
         progress = dict(duration=365.25, has_audio=True, has_video=False,
                         audio_seconds=60, seconds=0, audio_sections=['saved'])

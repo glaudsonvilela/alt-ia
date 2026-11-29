@@ -9,6 +9,28 @@ from knowledge_video import api_download_url, signed_destination, range_header, 
 from basecamp_import import import_video
 
 class VideoTest(unittest.TestCase):
+    def test_token_rotation_waits_for_checkpoint_writer(self):
+        import fcntl
+        import json
+        import threading
+        import time
+        from knowledge_store import encrypt
+        from knowledge_video import access_token
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); key=root/'key'; key.write_bytes(os.urandom(32))
+            store=KnowledgeStore(root/'knowledge.enc',key)
+            (root/'basecamp-token.enc').write_bytes(encrypt(store.key,json.dumps(
+                {'access_token':'expired','expires_at':time.time()-1}).encode()))
+            with (root/'sync.lock').open('a') as writer:
+                fcntl.flock(writer,fcntl.LOCK_EX)
+                release=threading.Timer(.15,lambda:fcntl.flock(writer,fcntl.LOCK_UN))
+                release.start()
+                try:
+                    with patch('basecamp_import.token_for',return_value='renewed') as rotate:
+                        self.assertEqual(access_token(store),'renewed')
+                        rotate.assert_called_once()
+                finally: release.join()
+
     def test_private_metadata_is_encrypted_revocable_and_never_downloads(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); key=root/'key'; key.write_bytes(os.urandom(32))

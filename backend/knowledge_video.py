@@ -53,7 +53,17 @@ def access_token(store):
     # Serialize token rotation with the existing daily importer. Never expose
     # the token to the player, URL, response headers or logs.
     with (store.path.parent / "sync.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Checkpoint writers briefly own this lock. Wait for them rather than
+        # failing every video request when the shared token needs rotation.
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('Renovação de acesso aguardando gravação') from None
+                time.sleep(0.05)
         from basecamp_import import token_for
         owner = path.stat()
         try:

@@ -32,6 +32,9 @@ class Worker:
         self.api_key = api_key
         self.lane = 0
         self.turn = 0
+        config_path = Path(__file__).with_name('knowledge_worker_config.json')
+        self.config = json.loads(config_path.read_text()) if config_path.exists() else {}
+        self.audio_turn_seconds = max(60, min(600, int(self.config.get('audio_turn_seconds', 300))))
 
     @contextmanager
     def transaction(self):
@@ -117,15 +120,15 @@ class Worker:
                     audio_end = state.get('audio_seconds', min(pending.get('offset',state['seconds'])+60,state['duration']) if '[Transcrição automática' in pending.get('text','') else min(state['seconds'],state['duration']))
                     self.update(job, body=('[Áudio integral transcrito; leitura visual em andamento]\n' if state.get('audio_complete') else '[Transcrição em andamento; conteúdo parcial]\n') + body,
                         detail=f"Áudio processado: {audio_end:.0f}/{state['duration']:.0f}s; leitura visual por amostragem", progress=state)
-                    # One minute per turn prevents a long recording from
-                    # blocking all other videos/documents in the queue.
+                    # Keep minute checkpoints but reuse the open source for a bounded
+                    # multi-minute turn; visual work still yields every minute.
                     audio_advanced = state.get('audio_seconds',0) - progress.get('audio_seconds',progress.get('seconds',0))
                     audio_finished = state.get('audio_complete') and not progress.get('audio_complete')
-                    if state.get('has_video') and (audio_advanced >= 60 or audio_finished):
+                    if state.get('has_video') and (audio_advanced >= self.audio_turn_seconds or audio_finished):
                         raise ContinueLater()
                     if state['seconds'] < state['duration'] and state['seconds'] - progress.get('seconds',0) >= 60:
                         raise ContinueLater()
-                body = read_video(store, payload, visual, self.api_key, progress, checkpoint)
+                body = read_video(store, payload, visual, self.api_key, progress, checkpoint, audio_batch_seconds=self.audio_turn_seconds)
                 detail = 'Áudio integral; até quatro quadros representativos por minuto; transcrição automática.'
             else:
                 from basecamp import Client
@@ -193,7 +196,7 @@ def main():
             job = worker.claim(args.source)
             if job: worker.run_job(job)
             return
-        concurrency = max(1, min(2, int(os.environ.get('ALT_IA_KNOWLEDGE_CONCURRENCY', '1'))))
+        concurrency = max(1, min(4, int(worker.config.get('concurrency', os.environ.get('ALT_IA_KNOWLEDGE_CONCURRENCY', '1')))))
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
             running = set()
             while True:

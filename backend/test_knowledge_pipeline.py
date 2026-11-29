@@ -171,6 +171,8 @@ class PipelineTest(unittest.TestCase):
         def process(args, **kwargs):
             if args[0]=='ffprobe':
                 return SimpleNamespace(stdout=b'{"format":{"duration":60},"streams":[{"codec_type":"audio"},{"codec_type":"video"}]}')
+            if 's16le' in args:
+                return SimpleNamespace(stdout=b'\x01\x00'*round(float(args[args.index('-t')+1])*16000))
             return SimpleNamespace(stdout=b'fixture')
         visual=Mock();visual.read.side_effect=['Primeiro slide',ValueError('interrupted')]
         with patch('knowledge_transcribe.media_bridge',return_value=nullcontext('http://local')), \
@@ -213,6 +215,8 @@ class PipelineTest(unittest.TestCase):
         def process(args, **kwargs):
             if args[0]=='ffprobe':
                 return SimpleNamespace(stdout=b'{"format":{"duration":120.5},"streams":[{"codec_type":"audio"},{"codec_type":"video"}]}')
+            if 's16le' in args:
+                return SimpleNamespace(stdout=b'\x01\x00'*round(float(args[args.index('-t')+1])*16000))
             return SimpleNamespace(stdout=b'fixture')
         def speech(*_): order.append('audio'); return 'Fala da estratégia'
         visual=Mock();visual.read.side_effect=lambda *_:order.append('visual') or 'Cena'

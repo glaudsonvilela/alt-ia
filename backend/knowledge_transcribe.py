@@ -136,7 +136,7 @@ def scene_times(url, start, duration, fragments=None):
     return [start + max(0, min(duration-.2, number/2 + .5)) for number in ordered]
 
 
-def read_video(store, metadata, visual, api_key, progress, checkpoint):
+def read_video(store, metadata, visual, api_key, progress, checkpoint, audio_batch_seconds=300):
     """Full audio plus frames from scene changes and a 30-second fallback."""
     with media_bridge(store, metadata) as url:
         fragments = None
@@ -146,7 +146,10 @@ def read_video(store, metadata, visual, api_key, progress, checkpoint):
                 fragments = IndexedFragments(store, metadata)
             except UnsupportedFragmented:
                 pass  # Ordinary MOV files continue through the standard reader.
-        if fragments:
+        if all(k in progress for k in ('duration', 'has_audio', 'has_video')):
+            info = {'format': {'duration': progress['duration']}, 'streams': [
+                {'codec_type': kind} for kind in ('audio', 'video') if progress['has_' + kind]]}
+        elif fragments:
             info = fragments.probe()
         else:
             result = subprocess.run(['ffprobe', '-v', 'error', '-show_entries',
@@ -178,17 +181,27 @@ def read_video(store, metadata, visual, api_key, progress, checkpoint):
                 if index < len(content): content[index] = p['text']
             checkpoint(dict(state), '\n\n'.join(content))
 
+        pcm_buffer = b''
+        pcm_start = 0
+        pcm_end = 0
+        batch_seconds = max(60, min(600, int(audio_batch_seconds)))
         for offset in range(math.ceil(audio_seconds/60)*60, math.ceil(duration), 60):
             end = min(offset + 60, duration)
             text = pending.get('text') if pending.get('offset') == offset else None
             if not text:
                 text = f'[Vídeo {timestamp(offset)}–{timestamp(end)}]'
                 if has_audio:
-                    pcm = fragments.pcm(offset, end-offset) if fragments else subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(offset),
-                        '-i', url, '-t', str(end-offset), '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'],
-                        capture_output=True, timeout=120, check=True).stdout
-                    if not pcm:
-                        raise ValueError('Áudio do intervalo não decodificado')
+                    if offset >= pcm_end:
+                        pcm_start = offset
+                        pcm_end = min(offset + (60 if fragments else batch_seconds), duration)
+                        pcm_buffer = fragments.pcm(offset, pcm_end-offset) if fragments else subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(offset),
+                            '-i', url, '-t', str(pcm_end-offset), '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'],
+                            capture_output=True, timeout=120, check=True).stdout
+                    pcm = pcm_buffer[round((offset-pcm_start)*32000):round((end-pcm_start)*32000)]
+                    # Never mark a truncated batch as fully transcribed. Allow
+                    # only normal sub-second audio/video end-time differences.
+                    if not pcm or len(pcm)/32000 < end-offset-0.5:
+                        raise ValueError('Áudio do intervalo incompleto')
                     words = transcribe_pcm(pcm, api_key)
                     text += '\n[Transcrição automática; pode conter erros em nomes e números]\n' + (words or '[Sem fala reconhecida neste intervalo]')
             audio_sections.append(text)

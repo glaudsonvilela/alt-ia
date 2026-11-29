@@ -112,21 +112,21 @@ def timestamp(seconds):
     return f'{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}'
 
 
-def scene_times(url, start, duration):
+def scene_times(url, start, duration, fragments=None):
     """PySceneDetect over a bounded 2fps stream; no video is written to disk."""
     import numpy as np
     from scenedetect.detectors import ContentDetector
-    result = subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(start),
+    raw = fragments.raw_frames(start, duration) if fragments else subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(start),
         '-i', url, '-t', str(duration), '-an', '-vf', 'fps=2,scale=320:180', '-pix_fmt', 'bgr24',
-        '-f', 'rawvideo', 'pipe:1'], capture_output=True, timeout=120, check=True)
+        '-f', 'rawvideo', 'pipe:1'], capture_output=True, timeout=120, check=True).stdout
     frame_bytes = 320 * 180 * 3
     detector = ContentDetector(threshold=22, min_scene_len=6)
-    frames = len(result.stdout)//frame_bytes
+    frames = len(raw)//frame_bytes
     if not frames:
         raise ValueError('Não foi possível analisar as cenas')
     cuts = {0, min(frames-1,60)}
     for number in range(frames):
-        frame = np.frombuffer(result.stdout, np.uint8, frame_bytes, number*frame_bytes).reshape((180,320,3))
+        frame = np.frombuffer(raw, np.uint8, frame_bytes, number*frame_bytes).reshape((180,320,3))
         cuts.update(detector.process_frame(number,frame))
     ordered = sorted(cuts)
     # Bound visual-model calls per minute, retaining evenly spaced scene cuts.
@@ -139,9 +139,19 @@ def scene_times(url, start, duration):
 def read_video(store, metadata, visual, api_key, progress, checkpoint):
     """Full audio plus frames from scene changes and a 30-second fallback."""
     with media_bridge(store, metadata) as url:
-        result = subprocess.run(['ffprobe', '-v', 'error', '-show_entries',
-            'format=duration:stream=codec_type', '-of', 'json', url], capture_output=True, timeout=90, check=True)
-        info = json.loads(result.stdout)
+        fragments = None
+        if metadata.get('mime') == 'video/quicktime':
+            from knowledge_fragmented import IndexedFragments, UnsupportedFragmented
+            try:
+                fragments = IndexedFragments(store, metadata)
+            except UnsupportedFragmented:
+                pass  # Ordinary MOV files continue through the standard reader.
+        if fragments:
+            info = fragments.probe()
+        else:
+            result = subprocess.run(['ffprobe', '-v', 'error', '-show_entries',
+                'format=duration:stream=codec_type', '-of', 'json', url], capture_output=True, timeout=90, check=True)
+            info = json.loads(result.stdout)
         duration = float(info['format']['duration'])
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError('Duração do vídeo indisponível')
@@ -174,7 +184,7 @@ def read_video(store, metadata, visual, api_key, progress, checkpoint):
             if not text:
                 text = f'[Vídeo {timestamp(offset)}–{timestamp(end)}]'
                 if has_audio:
-                    pcm = subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(offset),
+                    pcm = fragments.pcm(offset, end-offset) if fragments else subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(offset),
                         '-i', url, '-t', str(end-offset), '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'],
                         capture_output=True, timeout=120, check=True).stdout
                     if not pcm:
@@ -197,11 +207,11 @@ def read_video(store, metadata, visual, api_key, progress, checkpoint):
                 pending = {'offset':offset, 'text':text, 'frames_done':0}
             if has_video:
                 if 'frames' not in pending:
-                    pending['frames'] = scene_times(url, offset, end-offset)
+                    pending['frames'] = scene_times(url, offset, end-offset, fragments) if fragments else scene_times(url, offset, end-offset)
                 for frame_index, frame_at in enumerate(pending['frames']):
                     if frame_index < pending.get('frames_done', 0):
                         continue
-                    frame = subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(frame_at),
+                    frame = fragments.frame(frame_at) if fragments else subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(frame_at),
                         '-i', url, '-frames:v', '1', '-vf', 'scale=1280:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'],
                         capture_output=True, timeout=90, check=True).stdout
                     if not frame:

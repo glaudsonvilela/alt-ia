@@ -175,3 +175,7 @@ O chat mantém o Nemotron Super VL e o contexto documental, com `chat_template_k
 O atalho News envia `news_request: daily`, separado do roteamento conversacional. O resumo diário só admite cripto e macroeconomia; não completa espaços com notícias gerais. A pesquisa pública do chat usa o contexto para resolver referências e entrega fontes clicáveis; no computador, clicar em uma fonte solicita sua abertura no agente.
 
 As capas limitam download e renderização a 25 segundos, liberando a fila mesmo se PDF.js não resolver uma promessa. Uma falha tem uma tentativa adicional e estado explícito; o cache preserva capas já renderizadas. Teste de regressão: `node --test site/test-abortable-task.mjs`. O tom de resposta mantém português acessível, termos explicados e emojis moderados em todos os modos.
+
+### MOV fragmentado
+
+`knowledge_fragmented.py` usa o índice TFRA de MOVs fragmentados para buscar diretamente o intervalo de áudio ou imagem. Reajusta os offsets absolutos TFHD ao montar a entrada temporária em RAM e mantém os timestamps originais para recorte. A duração é conferida nos pacotes do último fragmento. Cada leitura é limitada a 32 MiB; não há gravação de mídia em disco. MOVs sem esse índice continuam com o leitor convencional. `test_knowledge_fragmented.py` compara amostras do áudio recortado com a decodificação integral de uma mídia sintética em memória e verifica a leitura visual e rejeição de índices inválidos.

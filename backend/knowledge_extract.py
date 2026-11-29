@@ -12,6 +12,7 @@ import posixpath
 import re
 import subprocess
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -115,7 +116,7 @@ class VisualReader:
             'Para imagens sem seções use label=Conteúdo. Sem conversa ou recomendações.'
         )
         payload = {'model': 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'temperature': 0,
-            'max_tokens': 16000, 'stream': False, 'chat_template_kwargs': {'enable_thinking': True},
+            'max_tokens': 16000, 'stream': False, 'chat_template_kwargs': {'enable_thinking': False},
             'reasoning_effort': 'low',
             'response_format': {'type':'json_schema','json_schema':{'name':'visual_content','strict':True,
                 'schema':{'type':'object','additionalProperties':False,'required':['sections'],
@@ -126,10 +127,11 @@ class VisualReader:
                 *images]}]}
         request = urllib.request.Request('https://integrate.api.nvidia.com/v1/chat/completions',
             json.dumps(payload).encode(), {'Authorization': 'Bearer ' + self.api_key, 'Content-Type': 'application/json'})
+        started = time.monotonic()
         with urllib.request.urlopen(request, timeout=110) as response:
             result = json.load(response)
         choice = result['choices'][0]
-        text = choice['message'].get('content', '').strip()
+        text = (choice['message'].get('content') or '').strip()
         if not text or choice.get('finish_reason') == 'length':
             raise ValueError('Leitura visual vazia ou incompleta')
         parsed = json.loads(text)
@@ -137,6 +139,8 @@ class VisualReader:
         if not text.strip():
             raise ValueError('Leitura visual sem seções')
         self.save_cache(digest, text)
+        print(json.dumps({'event':'visual_read','elapsed_seconds':round(time.monotonic()-started,2),
+                          'images':len(images),'sections':len(parsed['sections'])}), flush=True)
         return text
 
 

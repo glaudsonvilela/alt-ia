@@ -59,7 +59,7 @@ class Worker:
         with self.transaction() as store, store.db:
             rows = store.db.execute("""SELECT j.source_key,j.revision,j.payload,j.progress,j.attempts
                 FROM content_jobs j JOIN sources s ON s.source_key=j.source_key
-                WHERE j.status IN ('pending','retry') AND j.attempts<3
+                WHERE j.status IN ('pending','retry') AND j.attempts<8
                 ORDER BY CASE WHEN j.payload LIKE '%image/%' THEN 0
                               WHEN j.payload LIKE '%video/%' THEN 2 ELSE 1 END, s.title""").fetchall()
             def rank(row):
@@ -97,6 +97,8 @@ class Worker:
                     store.write_video_text(key, payload['record']['title'], body)
             store.db.execute('UPDATE content_jobs SET status=?,detail=? WHERE source_key=?', (status, detail[:500], key))
             if progress is not None:
+                if status == 'processing':
+                    store.db.execute('UPDATE content_jobs SET attempts=0 WHERE source_key=?', (key,))
                 store.db.execute('UPDATE content_jobs SET progress=? WHERE source_key=?', (json.dumps(progress, ensure_ascii=False), key))
 
     def run_job(self, job):
@@ -168,8 +170,8 @@ class Worker:
                 with self.transaction() as fresh:
                     row = fresh.db.execute('SELECT attempts,progress FROM content_jobs WHERE source_key=?', (key,)).fetchone()
                 if row:
-                    state = json.loads(row[1]); state['retry_at'] = time.time() + 120 * row[0]
-                    self.update(job, status='failed' if row[0] >= 3 else 'retry',
+                    state = json.loads(row[1]); state['retry_at'] = time.time() + min(3600, 120 * 2**max(0,row[0]-1))
+                    self.update(job, status='failed' if row[0] >= 8 else 'retry',
                         detail='Extração incompleta: ' + type(error).__name__, progress=state)
             except Superseded:
                 pass

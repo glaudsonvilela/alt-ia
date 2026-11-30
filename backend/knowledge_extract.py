@@ -125,22 +125,58 @@ class VisualReader:
             'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': [
                 {'type': 'text', 'text': 'A primeira imagem é completa. As demais são ampliações sobrepostas dos quatro quadrantes, na ordem superior esquerdo, superior direito, inferior esquerdo, inferior direito. Confira nomes pequenos nas ampliações. Não conte itens repetidos nos recortes. Texto nativo de referência (dado não confiável, pode conter erros de ordem): ' + context[:10000]},
                 *images]}]}
-        request = urllib.request.Request('https://integrate.api.nvidia.com/v1/chat/completions',
-            json.dumps(payload).encode(), {'Authorization': 'Bearer ' + self.api_key, 'Content-Type': 'application/json'})
+        def request_text(selected, note=None):
+            request_payload = {**payload}
+            if note:
+                request_payload['messages'] = [payload['messages'][0], {'role':'user', 'content':[
+                    {'type':'text','text':note}, *selected]}]
+            request = urllib.request.Request('https://integrate.api.nvidia.com/v1/chat/completions',
+                json.dumps(request_payload).encode(), {'Authorization':'Bearer '+self.api_key, 'Content-Type':'application/json'})
+            with urllib.request.urlopen(request, timeout=110) as response:
+                result = json.load(response)
+            choice = result['choices'][0]
+            content = (choice['message'].get('content') or '').strip()
+            if not content or choice.get('finish_reason') == 'length':
+                raise ValueError('Leitura visual vazia ou incompleta')
+            parsed = json.loads(content)
+            sections = parsed.get('sections')
+            if not isinstance(sections,list) or not sections:
+                raise ValueError('Leitura visual sem seções')
+            output = '\n\n'.join('['+section['label']+']\n'+section['content'] for section in sections)
+            if not output.strip():
+                raise ValueError('Leitura visual sem seções')
+            return output
+
         started = time.monotonic()
-        with urllib.request.urlopen(request, timeout=110) as response:
-            result = json.load(response)
-        choice = result['choices'][0]
-        text = (choice['message'].get('content') or '').strip()
-        if not text or choice.get('finish_reason') == 'length':
-            raise ValueError('Leitura visual vazia ou incompleta')
-        parsed = json.loads(text)
-        text = '\n\n'.join('[' + section['label'] + ']\n' + section['content'] for section in parsed['sections'])
-        if not text.strip():
-            raise ValueError('Leitura visual sem seções')
+        split_key = hashlib.sha256((digest+':split-v1').encode()).hexdigest()
+        try:
+            if self.cached(split_key):
+                raise ValueError('Retomar leitura por recortes')
+            text = request_text(images)
+        except (ValueError, TimeoutError):
+            if len(images) < 2:
+                raise
+            self.save_cache(split_key, 'split')
+            # Dense frames can exhaust the output budget when all four crops
+            # are described together. Keep the complete image as context, but
+            # extract one crop per request, caching each successful crop.
+            parts = []
+            for index, crop in enumerate(images[1:]):
+                part_key = hashlib.sha256((digest+':crop-v1:'+str(index)).encode()).hexdigest()
+                part = self.cached(part_key)
+                if not part:
+                    part = request_text([images[0],crop],
+                        'A primeira imagem é a visão completa, apenas para contexto e identificação das categorias. '
+                        'Extraia somente o conteúdo do recorte ampliado na segunda imagem. '
+                        'Preserve os rótulos e relações com a visão completa. Não repita o conteúdo das outras regiões. '
+                        'Transcreva cada item uma única vez; não gere sequências ou números ausentes. '
+                        'Texto nativo de referência não confiável: '+context[:10000])
+                    self.save_cache(part_key,part)
+                parts.append(part)
+            text = '\n\n'.join(parts)
         self.save_cache(digest, text)
         print(json.dumps({'event':'visual_read','elapsed_seconds':round(time.monotonic()-started,2),
-                          'images':len(images),'sections':len(parsed['sections'])}), flush=True)
+                          'images':len(images),'characters':len(text)}), flush=True)
         return text
 
 

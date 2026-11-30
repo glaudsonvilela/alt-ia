@@ -14,6 +14,9 @@ export function conversationMessages(messages) {
     if (message.role === 'ai' && message.text.startsWith('Recebi sua mensagem. A API da Alt-IA ainda')) continue;
     const role = message.role === 'ai' ? 'assistant' : 'user';
     let text = message.followUp ? `${message.text}\n\n${message.followUp}` : message.text;
+    if (role === 'assistant' && ['hedge','options'].includes(message.simulation?.kind)) {
+      text += '\n[Cenário calculado pelo motor Altside: ' + JSON.stringify(message.simulation) + ']';
+    }
     if (role === 'assistant' && message.documents?.length) {
       text += '\n[Arquivos mostrados nesta resposta: ' + message.documents.map(item => String(item.title).slice(0, 240)).join('; ') + ']';
     }

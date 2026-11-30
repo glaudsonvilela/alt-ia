@@ -521,3 +521,8 @@ body,.chat-form textarea{font-family:Geist,Arial,sans-serif}
 @keyframes agent-choice-in { from { opacity:0; transform:translateY(8px) scale(.97); } to { opacity:1; transform:none; } }
 @media(prefers-reduced-motion:reduce) { .agent-choice { animation:none; } .agent-choice-actions button { transition:none; } }
 @media(max-width:480px) { .agent-choice { gap:12px; padding:16px; } }
+
+/* Hedge Lab uses the same window geometry and motion as the simulators. */
+.hedge-dialog details{margin:8px 0}.hedge-dialog summary{cursor:pointer;color:#cda5eb;font-size:12px;padding:8px 0}.hedge-dialog details .pool-selection-grid{margin-top:8px}.hedge-results{margin-top:20px;border-top:1px solid #ffffff18;padding-top:16px}.hedge-results h3{font-size:16px}.hedge-results p{font-size:12px;line-height:1.6;color:#b5adbd}.hedge-metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px}.hedge-metrics>div{padding:14px;background:#ffffff05;border:1px solid #ffffff14;border-radius:14px}.hedge-metrics small{display:block;color:#b5adbd;font-size:11px}.hedge-metrics strong{display:block;margin-top:7px;font-size:18px}.hedge-results table{width:100%;font-size:11px;border-collapse:collapse}.hedge-results th,.hedge-results td{text-align:left;padding:9px 4px;border-bottom:1px solid #ffffff12}.hedge-results caption{text-align:left;margin:12px 0;color:#cda5eb}.hedge-discuss{margin-top:14px}.hedge-dialog [hidden]{display:none!important}
+
+.hedge-dialog .pool-selection-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.hedge-dialog .pool-selection-grid>div{min-width:0}@media(max-width:440px){.hedge-dialog .pool-dialog-card{padding:20px}.hedge-metrics strong{font-size:16px}}

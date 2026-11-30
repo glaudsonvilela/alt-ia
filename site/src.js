@@ -1,3 +1,7 @@
+import { optionsTopic, optionsChoice, explicitOptionsOpen } from './options-intent.js';
+import { installOptionsWindow } from './options-lab.js';
+import { createSimulationCard } from './simulation-card.js';
+import { installHedgeWindow } from './hedge-window.js';
 import { ConversationWork, unseenDocuments } from './conversation-work.js';
 import { readChatResponse } from './chat-stream.js';
 import { openKnowledgePlayer } from './knowledge-player.js';
@@ -372,17 +376,17 @@ function safeWallet(value) {
 }
 
 function safeSimulation(value) {
-  if (!value || !['swap', 'pool', 'historical_pool', 'lending'].includes(value.kind) || !Array.isArray(value.metrics) || !value.source) return null;
+  if (!value || !['swap', 'pool', 'historical_pool', 'lending', 'hedge', 'options'].includes(value.kind) || !Array.isArray(value.metrics) || !value.source) return null;
   const isHistorical = value.kind === 'historical_pool';
   const clean = (v, max = 160) => typeof v === 'string' ? v.slice(0, max) : '';
   const metrics = value.metrics.slice(0, 6).filter((item) => item && typeof item.label === 'string' && typeof item.value === 'string')
     .map((item) => ({ label: clean(item.label, 60), value: clean(item.value, 80) }));
   if (!metrics.length || (isHistorical
     ? value.source.kind !== 'historical_candles' || !Number.isSafeInteger(value.source.period_start) || !Number.isSafeInteger(value.source.period_end)
-    : !Number.isSafeInteger(value.source.block_number) || value.source.block_number <= 0)) return null;
+    : ['hedge','options'].includes(value.kind) ? value.source.engine !== (value.kind === 'hedge' ? 'Altside Hedge Lab' : 'Altside Opções Lab') : !Number.isSafeInteger(value.source.block_number) || value.source.block_number <= 0)) return null;
   const scenario = value.scenarios;
   const scenarios = scenario && Array.isArray(scenario.rows)
-    ? { unit: clean(scenario.unit, 12), base_symbol: clean(scenario.base_symbol, 12), caption: clean(scenario.caption, 120), note: clean(scenario.note, 280),
+    ? { unit: clean(scenario.unit, 12), base_symbol: clean(scenario.base_symbol, 12), caption: clean(scenario.caption, 120), note: clean(scenario.note, value.kind === 'options' ? 2500 : 280),
         headers: Array.isArray(scenario.headers) && scenario.headers.length === 4 && scenario.headers.every((item) => typeof item === 'string')
           ? scenario.headers.map((item) => clean(item, 40)) : null,
         rows: scenario.rows.slice(0, 7).filter((row) => row && ['gain', 'loss', 'flat'].includes(row.tone)
@@ -432,6 +436,7 @@ function readConversations() {
             documents: message.role === 'ai' ? safeDocuments(message.documents) : [],
             requestedDocuments: message.role === 'ai' && message.requestedDocuments === true,
             webOffer: message.webOffer === true,
+            optionsOffer: ['tail','income','accumulation','strangle'].includes(message.optionsOffer) ? message.optionsOffer : null,
             knowledgeState: typeof message.knowledgeState === 'string' ? message.knowledgeState.slice(0, 12000) : '',
             video: message.role === 'ai' ? safeVideo(message.video) : null,
             nerdQuery: message.role === 'ai' && typeof message.nerdQuery === 'string' ? message.nerdQuery.slice(0, 650) : '',
@@ -699,107 +704,6 @@ function renderHistory() {
   });
 }
 
-function createSimulationCard(simulation) {
-  const card = document.createElement('section');
-  card.className = 'simulation-card';
-  card.setAttribute('aria-label', simulation.kind === 'historical_pool' ? 'Reconstituição com dados históricos do Altside' : simulation.kind === 'lending' ? 'Risco de lending calculado com dados do Altside' : 'Prévia calculada pelo Altside');
-  const eyebrow = document.createElement('span');
-  eyebrow.className = 'simulation-eyebrow';
-  eyebrow.textContent = simulation.kind === 'lending' ? 'RISCO · AAVE V3'
-    : simulation.kind === 'historical_pool' ? 'HISTÓRICO · DADOS ALTSIDE'
-    : simulation.source.engine.startsWith('Alt-IA') ? 'ESTIMATIVA · PREÇO ALTSIDE' : 'PRÉVIA · MOTOR ALTSIDE';
-  const title = document.createElement('h3');
-  title.textContent = simulation.title;
-  const subtitle = document.createElement('p');
-  subtitle.className = 'simulation-subtitle';
-  subtitle.textContent = simulation.subtitle;
-  const grid = document.createElement('dl');
-  grid.className = 'simulation-metrics';
-  simulation.metrics.forEach((metric) => {
-    const cell = document.createElement('div');
-    const label = document.createElement('dt');
-    label.textContent = metric.label;
-    const value = document.createElement('dd');
-    value.textContent = metric.value;
-    cell.append(label, value);
-    grid.append(cell);
-  });
-  let scenarioBlock = null;
-  if (simulation.scenarios?.rows?.length) {
-    scenarioBlock = document.createElement('div');
-    scenarioBlock.className = 'simulation-scenario-block';
-    const table = document.createElement('table');
-    table.className = 'simulation-scenarios';
-    const caption = document.createElement('caption');
-    caption.textContent = simulation.scenarios.caption || `📊 Se o preço de ${simulation.scenarios.base_symbol} mudar · valores em ${simulation.scenarios.unit}`;
-    const head = document.createElement('thead');
-    const headerRow = document.createElement('tr');
-    (simulation.scenarios.headers || [simulation.kind === 'historical_pool' ? 'Data' : 'Cenário', 'Preço', 'Valor', 'Ganho/perda']).forEach((label) => {
-      const heading = document.createElement('th');
-      heading.scope = 'col';
-      heading.textContent = label;
-      headerRow.append(heading);
-    });
-    head.append(headerRow);
-    const body = document.createElement('tbody');
-    simulation.scenarios.rows.forEach((row) => {
-      const tr = document.createElement('tr');
-      tr.className = `scenario-${row.tone}`;
-      [row.label, row.price, row.value, row.pnl].forEach((value, index) => {
-        const cell = document.createElement(index === 0 ? 'th' : 'td');
-        if (index === 0) cell.scope = 'row';
-        cell.textContent = value;
-        tr.append(cell);
-      });
-      body.append(tr);
-    });
-    table.append(caption, head, body);
-    const note = document.createElement('p');
-    note.className = 'simulation-scenario-note';
-    note.textContent = simulation.scenarios.note;
-    scenarioBlock.append(table, note);
-  }
-  const provenance = document.createElement('div');
-  provenance.className = 'simulation-provenance';
-  const block = document.createElement('span');
-  block.textContent = simulation.source.kind === 'lending_live' ? 'Mercado atualizado'
-    : simulation.source.kind === 'historical_candles'
-    ? `Velas ${new Date(simulation.source.period_start * 1000).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}–${new Date(simulation.source.period_end * 1000).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}`
-    : `${simulation.source.source_label} #${simulation.source.block_number.toLocaleString('pt-BR')}`;
-  const captured = document.createElement('time');
-  const capturedDate = new Date(simulation.source.captured_at);
-  captured.textContent = Number.isNaN(capturedDate.getTime()) ? 'Captura recente' : `Capturado ${capturedDate.toLocaleString('pt-BR')}`;
-  provenance.append(block, captured);
-  const notes = document.createElement('p');
-  notes.className = 'simulation-notes';
-  notes.textContent = [...simulation.assumptions, simulation.source.validity].filter(Boolean).join(' · ');
-  const link = document.createElement('a');
-  link.className = 'simulation-open';
-  link.href = simulation.url;
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  link.textContent = 'Abrir simulador Altside ↗';
-  card.append(eyebrow, title, subtitle, grid);
-  if (scenarioBlock) card.append(scenarioBlock);
-  for (const extra of simulation.extra_tables || []) {
-    if (!extra.rows?.length) continue;
-    const section = document.createElement('div'); section.className = 'simulation-scenario-block';
-    const table = document.createElement('table'); table.className = 'simulation-scenarios';
-    const caption = document.createElement('caption'); caption.textContent = extra.caption; table.append(caption);
-    const head = document.createElement('thead'); const headerRow = document.createElement('tr');
-    extra.headers.forEach((label) => { const th = document.createElement('th'); th.scope = 'col'; th.textContent = label; headerRow.append(th); });
-    head.append(headerRow); table.append(head);
-    const body = document.createElement('tbody');
-    extra.rows.forEach((row) => { const tr = document.createElement('tr'); tr.className = `scenario-${row.tone}`;
-      [row.label, row.price, row.value, row.pnl].forEach((value, index) => { const cell = document.createElement(index ? 'td' : 'th');
-        if (!index) cell.scope = 'row'; cell.textContent = value; tr.append(cell); }); body.append(tr); });
-    table.append(body); section.append(table);
-    if (extra.note) { const note = document.createElement('p'); note.className = 'simulation-scenario-note'; note.textContent = extra.note; section.append(note); }
-    card.append(section);
-  }
-  card.append(provenance, notes, link);
-  return card;
-}
 
 function createWalletCard(wallet) {
   const explorers = { bitcoin: 'https://blockstream.info', ethereum: 'https://eth.blockscout.com', solana: 'https://explorer.solana.com' };
@@ -1166,6 +1070,17 @@ function renderConversation() {
           actions.append(button);
         }
         copy.append(title, hint, actions); choice.append(mark, copy); row.querySelector('.message-body').append(choice);
+      }
+      if (index === conversation.messages.length - 1 && message.role === 'ai' && message.optionsOffer) {
+        const choice = document.createElement('section'); choice.className = 'agent-choice';
+        choice.setAttribute('aria-label', 'Abrir simulador de opções');
+        const actions = document.createElement('div'); actions.className = 'agent-choice-actions';
+        for (const [label,answer] of [['Sim, abrir','Sim, abrir'],['Não agora','Não agora']]) {
+          const button=document.createElement('button');button.type='button';button.textContent=label;
+          button.onclick=()=>{ if (activeId!==conversation.id || isSubmitting()) return;chatInput.value=answer;chatForm.requestSubmit(); };
+          actions.append(button);
+        }
+        choice.append(actions);row.querySelector('.message-body').append(choice);
       }
       fragment.append(row);
     });
@@ -2510,6 +2425,23 @@ chatForm?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const text = chatInput?.value.trim();
   if (!text || isSubmitting()) return;
+  const existingConversation = conversations.find(item => item.id === activeId);
+  const pendingOptions = existingConversation?.messages.at(-1)?.optionsOffer;
+  const optionsDecision = optionsChoice(text, pendingOptions);
+  const requestedOptions = explicitOptionsOpen(text);
+  if (optionsDecision || requestedOptions) {
+    const strategy = requestedOptions || pendingOptions;
+    let target = existingConversation;
+    if (!target) {
+      target={id:crypto.randomUUID(),title:'Opções Lab',pinned:false,nerdMode:false,agentMode:false,updatedAt:Date.now(),messages:[]};
+      conversations.push(target);activeId=target.id;
+    }
+    target.messages.push({role:'user',text});
+    target.messages.push({role:'ai',text:optionsDecision==='decline'?'Tudo bem. Podemos continuar conversando sobre a estratégia.':'Vamos simular. Ajuste os valores na janela; o resultado aparece aqui no chat.',mode:'general'});
+    target.updatedAt=Date.now();chatInput.value='';resizeComposer();persist();renderHistory();renderConversation();
+    if (optionsDecision !== 'decline') openOptionsWindow(strategy);
+    return;
+  }
   const simulationRequest = pendingSimulationRequest;
   const newsRequest = pendingNewsRequest;
   pendingNewsRequest = false;
@@ -2618,9 +2550,16 @@ chatForm?.addEventListener('submit', async (event) => {
     if (!response.ok || typeof data.reply !== 'string') throw new Error(data.error || 'Não foi possível obter uma resposta. Tente novamente.');
     const target = conversations.find((item) => item.id === conversationId);
     if (!target) return;
+    const offerStrategy = !simulationRequest && !walletRequest && !newsRequest && !data.input_request && !data.agent_request
+      ? optionsTopic(text) : null;
+    if (offerStrategy) {
+      data.follow_up = 'Quer que eu abra o simulador de opções para explorar essa estratégia com seus valores?';
+      data.web_offer = false;
+    }
     target.messages.push({ role: 'ai', text: data.reply, speech: typeof data.speech === 'string' ? data.speech.slice(0, 220) : '',
       simulation: safeSimulation(data.simulation), news: safeNews(data.news), wallet: safeWallet(data.wallet),
       webOffer: data.web_offer === true,
+      optionsOffer: offerStrategy,
       knowledgeState: typeof data.knowledge_state === 'string' ? data.knowledge_state.slice(0, 12000) : '',
       research: safeResearch(data.research), documents: unseenDocuments(safeDocuments(data.documents), data.requested_documents ? new Set() : new Set(target.messages.flatMap(message => (message.documents || []).map(item => `${item.kind}:${item.id}`)))), requestedDocuments: data.requested_documents === true, video: safeVideo(data.video), nerdQuery: typeof data.nerd_query === 'string' ? data.nerd_query.slice(0, 650) : '',
       newsContext: safeNews(data.news_context || data.news),
@@ -2909,3 +2848,22 @@ if (intro) {
 } else {
   finishIntro();
 }
+
+function publishLabSimulation(result) {
+  if (isSubmitting()) throw new Error('Aguarde a resposta atual antes de enviar outra simulação.');
+  let conversation = conversations.find(item => item.id === activeId);
+  if (!conversation) {
+    conversation = { id: crypto.randomUUID(), title: result.simulation.title, pinned: false, nerdMode: false, agentMode: false, updatedAt: Date.now(), messages: [] };
+    conversations.push(conversation); activeId = conversation.id;
+  }
+  const first = conversation.messages.length === 0;
+  conversation.messages.push({ role: 'user', text: result.request });
+  conversation.messages.push({ role: 'ai', text: result.reply, simulation: safeSimulation(result.simulation), followUp: result.followUp, mode: 'general' });
+  conversation.updatedAt = Date.now(); persist(); renderHistory();
+  if (first) void revealFirstMessage(conversation.id);
+  else renderConversation();
+}
+const openHedgeWindow = installHedgeWindow({ close: closeShortcutDialog, discuss: publishLabSimulation });
+const openOptionsWindow = installOptionsWindow({ close: closeShortcutDialog, discuss: publishLabSimulation });
+document.querySelector('[data-action="configure-options"]')?.addEventListener('click', openOptionsWindow);
+document.querySelector('[data-action="configure-hedge"]')?.addEventListener('click', openHedgeWindow);

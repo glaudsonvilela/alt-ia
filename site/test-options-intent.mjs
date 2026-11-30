@@ -29,3 +29,9 @@ test('opening follows the active strategy and accepts a correction with typos', 
  assert.equal(contextualOptionsOpen('abre ele',[...history,{role:'ai',text:'Abrindo pool.'}]),'tail');
  assert.equal(contextualOptionsOpen('simulador de covered strangle',history),'strangle');
 });
+
+test('generic options or multiple strategies do not silently default to tail hedge', () => {
+ assert.equal(contextualOptionsOpen('abra opções lab',[]),null);
+ assert.equal(contextualOptionsOpen('abra o simulador',[{role:'user',text:'compare tail hedge e covered strangle'}]),null);
+ assert.equal(contextualOptionsOpen('abra o simulador de covered strangle',[]),'strangle');
+});

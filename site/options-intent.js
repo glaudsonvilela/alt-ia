@@ -1,11 +1,14 @@
 const normalize = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+function optionMatches(text) {
+  const value=normalize(text), matches=[];
+  if (/\btail[ -]?hedg(?:e|ing)?\b|protecao (?:de cauda|contra grandes quedas)/.test(value)) matches.push('tail');
+  if (/covered\s+strangle|strangle\s+coberto/.test(value)) matches.push('strangle');
+  if (/trava (?:de )?alta/.test(value)) matches.push(/acumula/.test(value)?'accumulation':'income');
+  return matches;
+}
 export function optionsTopic(text) {
-  const value=normalize(text);
-  if (/\btail[ -]?hedg(?:e|ing)?\b|protecao (?:de cauda|contra grandes quedas)/.test(value)) return 'tail';
-  if (/covered\s+strangle|strangle\s+coberto/.test(value)) return 'strangle';
-  if (/trava (?:de )?alta/.test(value)) return /acumula/.test(value)?'accumulation':'income';
-  if (/opcoes\s*lab|simulador (?:de )?opcoes/.test(value)) return 'tail';
-  return null;
+  const matches=optionMatches(text);
+  return matches.length===1?matches[0]:null;
 }
 export function optionsChoice(text, pending) {
   const value=normalize(text).replace(/[.!?]+$/,'');
@@ -25,6 +28,7 @@ export function contextualOptionsOpen(text, messages = []) {
   if (/\b(nao|como|explique|explica|porque|por que|qual|quanto)\b/.test(value)) return null;
   const simulator=/\b(?:simulador\w*|simuladro\w*|simuladr\w*|soimuladro\w*)\b/.test(value);
   const opening=/\b(?:abra|abre|abrir|abri|simule|simular|mostre|mostrar)\b/.test(value);
+  if(optionMatches(text).length>1)return null;
   const topic=optionsTopic(text);
   if (topic && (opening || simulator)) return topic;
   if (/\b(?:pool|pools|lending|borrow|emprestimo|wallet|carteira)\b/.test(value)) return null;
@@ -34,6 +38,7 @@ export function contextualOptionsOpen(text, messages = []) {
   for (const message of [...recent].reverse()) {
     if (message.role !== 'user') continue;
     const body=message.text || message.content || '';
+    if(optionMatches(body).length>1)return null;
     const chosen=optionsTopic(body);
     if (chosen) return chosen;
     if (/\b(?:pool|pools|lending|borrow|emprestimo|wallet)\b/.test(normalize(body))) return null;

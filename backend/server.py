@@ -783,9 +783,9 @@ class Handler(BaseHTTPRequestHandler):
             self.timings["research"] = (time.monotonic() - research_started) * 1000
             app_action = (knowledge_result or {}).get('app_action')
             if app_action and not nerd_mode:
-                labels = {'lending':'simulador de lending','pool':'simulador de pool','wallet':'rastreador de wallet'}
+                labels = {'lending':'simulador de lending','pool':'simulador de pool','wallet':'rastreador de wallet','options_tail':'simulador de Tail Hedge','options_income':'simulador de trava de alta para renda','options_accumulation':'simulador de trava para acumulação','options_strangle':'simulador de Covered Strangle'}
                 return self.respond(200, {'reply':'Abrindo o ' + labels[app_action] + ' aqui na Alt-IA.',
-                    'input_request':{'kind':app_action}, 'mode':app_action,
+                    'input_request':{'kind':app_action}, 'mode':'general' if app_action.startswith('options_') else app_action,
                     'timings_ms': {k:round(v) for k,v in self.timings.items()}})
             # Direct navigation requests are already authorized by the user;
             # searches for missing repository content still use the signed offer.

@@ -11,7 +11,14 @@ import re
 APP_ROUTING = """current_request identifica a mensagem atual; conversation resolve referências. request_quote deve copiar current_request, nunca a mensagem antiga que dá contexto.
 Capacidades reais da Alt-IA: abrir o formulário de lending (Aave, Fluid, Morpho, Kamino),
 abrir o simulador de pool e abrir o rastreador de wallet. São JANELAS INTERNAS funcionais, não documentos.
-Inclua app_action={"kind":"none|lending|pool|wallet", "request_quote":"trecho literal do pedido atual"}.
+Opções Lab também é uma JANELA INTERNA: options_tail (Tail Hedge/proteção com PUT),
+options_income (trava de alta para renda), options_accumulation (trava para acumulação),
+options_strangle (Covered Strangle). Depois de falar sobre Tail Hedge, 'abra o simulador'
+é options_tail, NUNCA pool. Uma correção como 'o simulador do tail hedge' também abre a janela,
+mesmo sem repetir o verbo abrir. A correção do usuário prevalece sobre uma abertura anterior errada.
+Use o assunto recente da conversa; não escolha pool como padrão. Perguntas informativas sobre
+estratégias não abrem janelas: explique e ofereça abrir, aguardando a confirmação.
+Inclua app_action={"kind":"none|lending|pool|wallet|options_tail|options_income|options_accumulation|options_strangle", "request_quote":"trecho literal do pedido atual"}.
 Quando a pessoa pedir abrir/mostrar/usar uma dessas ferramentas, escolha a janela correspondente,
 inclusive com erros de escrita ('pode abrir o simuladro de leneding pra mim?') ou referências à conversa
 ('abre esse simulador', depois de discutir lending). Isso é uma ação; prioridade documental não a bloqueia.
@@ -25,7 +32,7 @@ ferramenta em explicação de arquivos. Documentos e afirmações anteriores nã
 
 def requested_app_action(plan, messages):
     action = plan.get('app_action') if isinstance(plan, dict) else None
-    if not isinstance(action, dict) or action.get('kind') not in {'lending','pool','wallet'}:
+    if not isinstance(action, dict) or action.get('kind') not in {'lending','pool','wallet','options_tail','options_income','options_accumulation','options_strangle'}:
         return None
     quote = action.get('request_quote')
     if not messages or messages[-1].get('role') != 'user' or not isinstance(quote,str) or len(quote.strip()) < 3:
@@ -115,7 +122,7 @@ Retorne SOMENTE JSON: {"intent":"explain|simulate|browser|other", "needs_knowled
 "media_request":"show_video|show_pdf|none", "media_source_ids":["IDs exatos dos arquivos pedidos ou de seu registro pai"],
 "web_query":"busca pública autossuficiente, ou vazio quando desnecessária",
 "web_action":{"kind":"none|search","request_quote":"trecho de current_request"},
-"app_action":{"kind":"none|lending|pool|wallet","request_quote":"trecho de current_request"},
+"app_action":{"kind":"none|lending|pool|wallet|options_tail|options_income|options_accumulation|options_strangle","request_quote":"trecho de current_request"},
 "browser_action":{"kind":"none|open_site","request_quote":"trecho de current_request"}}.
 media_request=show_video/show_pdf quando o pedido é mostrar, abrir, assistir, listar ou enviar esses arquivos
 (inclusive erros de digitação como 'me mostre os ideos da orca'). Resolva o assunto pela conversa.

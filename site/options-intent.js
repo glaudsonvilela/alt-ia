@@ -18,3 +18,30 @@ export function explicitOptionsOpen(text) {
   const value=normalize(text),topic=optionsTopic(text);
   return topic && /\b(abra|abre|abrir|simule|simular)\b/.test(value) && !/\b(nao|como|por que|porque)\b/.test(value) ? topic : null;
 }
+
+// Resolve short requests from this conversation only. Explicit destinations win.
+export function contextualOptionsOpen(text, messages = []) {
+  const value=normalize(text);
+  if (/\b(nao|como|explique|explica|porque|por que|qual|quanto)\b/.test(value)) return null;
+  const simulator=/\b(?:simulador\w*|simuladro\w*|simuladr\w*|soimuladro\w*)\b/.test(value);
+  const opening=/\b(?:abra|abre|abrir|abri|simule|simular|mostre|mostrar)\b/.test(value);
+  const topic=optionsTopic(text);
+  if (topic && (opening || simulator)) return topic;
+  if (/\b(?:pool|pools|lending|borrow|emprestimo|wallet|carteira)\b/.test(value)) return null;
+  if (!opening || !(simulator || /\b(?:ele|esse|essa|janela)\b/.test(value))) return null;
+  const recent=messages.slice(-12);
+  // User topic choices take precedence over an assistant's mistaken window reply.
+  for (const message of [...recent].reverse()) {
+    if (message.role !== 'user') continue;
+    const body=message.text || message.content || '';
+    const chosen=optionsTopic(body);
+    if (chosen) return chosen;
+    if (/\b(?:pool|pools|lending|borrow|emprestimo|wallet)\b/.test(normalize(body))) return null;
+  }
+  for (const message of [...recent].reverse()) {
+    if (message.optionsOffer) return message.optionsOffer;
+    const chosen=optionsTopic(message.text || message.content);
+    if (chosen) return chosen;
+  }
+  return null;
+}

@@ -61,6 +61,17 @@ class PipelineTest(unittest.TestCase):
         plan['app_action']={'kind':'execute_code','request_quote':'abre esse simulador'}
         self.assertIsNone(requested_app_action(plan,messages))
 
+    def test_options_window_is_routed_without_research_or_pool_fallback(self):
+        for kind in ('options_tail','options_income','options_accumulation','options_strangle'):
+            messages=[{'role':'user','content':'Me explique tail hedge'},
+                      {'role':'assistant','content':'Podemos simular a proteção.'},
+                      {'role':'user','content':'abra para mim o simulador'}]
+            plan={'app_action':{'kind':kind,'request_quote':messages[-1]['content']}}
+            result=research(self.store,messages,lambda *_:plan)
+            self.assertEqual(result['app_action'],kind)
+            self.assertEqual(result['status'],'not_needed')
+            self.assertEqual(result['sources'],[])
+
     def test_contextual_site_handoff_preserves_resolved_task(self):
         from knowledge_research import requested_site_task
         messages=[{'role':'user','content':'Me explique a Meteora'},

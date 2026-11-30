@@ -1,4 +1,4 @@
-import { optionsTopic, optionsChoice, explicitOptionsOpen } from './options-intent.js';
+import { optionsTopic, optionsChoice, contextualOptionsOpen } from './options-intent.js';
 import { installOptionsWindow } from './options-lab.js';
 import { createSimulationCard } from './simulation-card.js';
 import { installHedgeWindow } from './hedge-window.js';
@@ -2428,7 +2428,7 @@ chatForm?.addEventListener('submit', async (event) => {
   const existingConversation = conversations.find(item => item.id === activeId);
   const pendingOptions = existingConversation?.messages.at(-1)?.optionsOffer;
   const optionsDecision = optionsChoice(text, pendingOptions);
-  const requestedOptions = explicitOptionsOpen(text);
+  const requestedOptions = contextualOptionsOpen(text, existingConversation?.messages || []);
   if (optionsDecision || requestedOptions) {
     const strategy = requestedOptions || pendingOptions;
     let target = existingConversation;
@@ -2582,6 +2582,7 @@ chatForm?.addEventListener('submit', async (event) => {
       agentDockSpeech.textContent = speech;
       if (agentPipStatus) agentPipStatus.textContent = speech;
     }
+    if (['options_tail','options_income','options_accumulation','options_strangle'].includes(data.input_request?.kind)) requestedConfig = data.input_request;
     if (data.input_request?.kind === 'pool') requestedConfig = data.input_request;
     if (data.input_request?.kind === 'lending') requestedConfig = data.input_request;
     if (data.input_request?.kind === 'wallet') requestedConfig = data.input_request;
@@ -2603,7 +2604,8 @@ chatForm?.addEventListener('submit', async (event) => {
     if (requestedConfig && activeId === conversationId) {
       if (requestedConfig.kind === 'lending') openLendingDialog(requestedConfig);
       else if (requestedConfig.kind === 'wallet') openWalletDialog();
-      else openPoolDialog(requestedConfig);
+      else if (requestedConfig.kind.startsWith('options_')) openOptionsWindow(requestedConfig.kind.slice(8));
+      else if (requestedConfig.kind === 'pool') openPoolDialog(requestedConfig);
     }
   }
 });

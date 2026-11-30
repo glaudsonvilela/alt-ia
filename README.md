@@ -193,3 +193,10 @@ Validação inicial em 30/11/2026: busca híbrida em cinco assuntos levou 28–6
 ### Janelas de opções
 
 Tail Hedge, Trava de Alta e Covered Strangle têm formulários independentes e IDs únicos. Apenas Trava de Alta possui seletor de modalidade (renda/acumulação). O histórico da conversa resolve pedidos abreviados; correções explícitas prevalecem e pedidos ambíguos não devem escolher pool ou Tail Hedge por padrão. Nenhum atalho foi adicionado à página inicial. Os resultados continuam no cartão de simulação do chat, com cálculos do motor original e animação durante a consulta.
+
+
+### Reprodução e miniaturas do Basecamp
+
+O player mantém conexões HTTP reutilizáveis e destinos assinados por até 60 segundos apenas em RAM. Pedidos Range continuam preservados; falhas 401/403/404 no destino assinado fazem uma única nova resolução pela API. O token de acesso nunca é enviado ao destino assinado nem ao navegador. A autorização do usuário e a existência da fonte continuam verificadas a cada pedido ao servidor.
+
+A renovação OAuth usa `token.lock`, separado de `sync.lock`, e relê o token depois de obter a trava para evitar rotações concorrentes. Assim, reproduzir um vídeo não espera a sincronização completa do repositório. Miniaturas ficam criptografadas no servidor e podem ser reutilizadas pelo cache privado do navegador durante cinco minutos; a interface repete duas vezes uma tentativa de carregamento que falhar. Vídeos originais continuam sendo transmitidos por trechos, sem gravação em disco.

@@ -516,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type',mime)
             self.send_header('Content-Length',str(len(body)))
-            self.send_header('Cache-Control','private, no-store')
+            self.send_header('Cache-Control','private, max-age=300')
             self.send_header('X-Content-Type-Options','nosniff')
             self.end_headers()
             self.wfile.write(body)

@@ -1,6 +1,7 @@
 """Read-only Basecamp importer. Run with: python basecamp_import.py --help."""
 
 import argparse
+import fcntl
 import io
 import hashlib
 import json
@@ -259,17 +260,41 @@ def save_token(path, key, data):
 
 
 def token_for(path, key):
-    data = json.loads(decrypt(key, Path(path).read_bytes()))
-    if data.get("expires_at") and time.time() + 300 >= data["expires_at"]:
-        discovery = discover_from_resource("https://3.basecampapi.com")
-        if discovery.kind != "selected":
-            raise RuntimeError("Não consegui descobrir o servidor de autorização do Basecamp")
-        fresh = refresh_token(discovery.selected_config().token_endpoint, data["refresh_token"],
-                              client_id="basecamp-cli", resource=data.get("resource"))
-        data = {"access_token": fresh.access_token, "refresh_token": fresh.refresh_token or data["refresh_token"],
-                "expires_at": fresh.expires_at, "resource": fresh.resource or data.get("resource")}
-        save_token(path, key, data)
-    return data["access_token"]
+    path = Path(path)
+    def read():
+        return json.loads(decrypt(key, path.read_bytes()))
+    def fresh(data):
+        return not data.get('expires_at') or time.time()+300 < data['expires_at']
+    data=read()
+    if fresh(data):
+        return data['access_token']
+    # Never wait behind a full Basecamp import or document checkpoint to play.
+    # Re-read inside this dedicated lock: another process may have rotated it.
+    with (path.parent/'token.lock').open('a') as lock:
+        if os.geteuid() == 0:
+            owner=path.parent.stat()
+            os.fchown(lock.fileno(),owner.st_uid,owner.st_gid)
+        os.fchmod(lock.fileno(),0o600)
+        deadline=time.monotonic()+30
+        while True:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic()>=deadline:
+                    raise TimeoutError('Renovação de acesso em andamento')
+                time.sleep(.05)
+        data=read()
+        if not fresh(data):
+            discovery = discover_from_resource('https://3.basecampapi.com')
+            if discovery.kind != 'selected':
+                raise RuntimeError('Não consegui descobrir o servidor de autorização do Basecamp')
+            token = refresh_token(discovery.selected_config().token_endpoint, data['refresh_token'],
+                                  client_id='basecamp-cli', resource=data.get('resource'))
+            data = {'access_token':token.access_token,'refresh_token':token.refresh_token or data['refresh_token'],
+                    'expires_at':token.expires_at,'resource':token.resource or data.get('resource')}
+            save_token(path,key,data)
+        return data['access_token']
 
 
 def accounts(access_token):

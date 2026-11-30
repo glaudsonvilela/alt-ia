@@ -196,7 +196,14 @@ function createDocumentCards(documents) {
       const poster = document.createElement('img');
       poster.alt = ''; poster.loading = 'lazy'; poster.decoding = 'async';
       poster.src = `/api/knowledge/video-covers/${item.id}`;
-      poster.addEventListener('error', () => poster.remove(), {once:true});
+      let coverRetries = 0;
+      poster.addEventListener('error', () => {
+        if (coverRetries >= 2) { poster.hidden = true; return; }
+        const delay = 1200 * ++coverRetries;
+        window.setTimeout(() => {
+          if (poster.isConnected) poster.src = `/api/knowledge/video-covers/${item.id}?retry=${coverRetries}`;
+        }, delay);
+      });
       cover.prepend(poster);
       status.innerHTML = '<svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="22"/><path d="m20 15 14 9-14 9Z"/></svg>';
     }

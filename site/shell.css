@@ -540,8 +540,6 @@ body,.chat-form textarea{font-family:Geist,Arial,sans-serif}
 .duel-eye:after{content:'';position:absolute;right:2px;bottom:3px;width:7px;height:11px;border-radius:50%;background:#292537}
 .duel-fighter-right .duel-eye:after{left:2px;right:auto}
 .duel-smile{position:absolute;left:22px;bottom:8px;width:10px;height:5px;border-bottom:2px solid #42334d;border-radius:50%}
-.duel-glove{position:absolute;right:-12px;top:28px;width:19px;height:17px;border-radius:7px;background:#ffc788;border:2px solid #302536;animation:duel-punch 3.2s infinite;transform-origin:left center}
-.duel-fighter-right .duel-glove{right:auto;left:-12px;background:#c9a1ed;transform-origin:right center;animation-delay:1.6s}
 .duel-trail{position:absolute;left:-16px;top:50px;width:12px;height:8px;border-radius:50%;background:var(--duel-color);opacity:0;animation:duel-smoke 3.2s infinite}
 .duel-fighter-right .duel-trail{left:auto;right:-16px;animation-delay:1.6s}
 .duel-impact{position:absolute;left:calc(50% - 22px);top:70px;width:44px;height:44px;animation:duel-impact 1.6s infinite;opacity:0;color:#ffe0a9}
@@ -553,8 +551,6 @@ body,.chat-form textarea{font-family:Geist,Arial,sans-serif}
 /* A six-second choreography: charge, cast, block, counter, collide, recover. */
 .options-duel{height:190px}
 .duel-fighter{animation-duration:6s;animation-timing-function:cubic-bezier(.36,0,.24,1)}
-.duel-glove{animation:duel-cast 6s infinite}
-.duel-fighter-right .duel-glove{animation-delay:-4.5s}
 .duel-trail{animation:duel-smoke 6s infinite}
 .duel-fighter-right .duel-trail{animation-delay:-4.5s}
 .duel-impact{top:79px;animation:duel-impact 6s infinite;filter:drop-shadow(0 0 8px #ffce8c)}
@@ -568,9 +564,8 @@ body,.chat-form textarea{font-family:Geist,Arial,sans-serif}
 .duel-shockwave{position:absolute;left:calc(50% - 34px);top:67px;width:68px;height:68px;border:2px solid #ffe2b8;border-radius:50%;opacity:0;animation:duel-ring 6s infinite}
 .duel-shards{position:absolute;left:50%;top:101px}
 .duel-shards i{position:absolute;width:5px;height:9px;background:#f8c68e;border-radius:2px;opacity:0;animation:duel-shards 6s infinite}
-@keyframes duel-left{0%,100%{transform:translate(0,0)}8%{transform:translate(-9px,5px) scale(1.12,.85)}17%{transform:translate(14px,-8px) rotate(8deg) scale(.95,1.06)}22%,33%{transform:translate(0,0)}42%{transform:translate(-12px,-10px) rotate(-18deg)}50%{transform:translate(0,4px) scale(1.12,.86)}62%{transform:translate(0,0)}73%{transform:translate(-7px,6px) scale(1.15,.84)}81%{transform:translate(48px,-30px) rotate(15deg)}85%{transform:translate(48px,-20px) scale(.85,1.12)}91%{transform:translate(0,-12px) rotate(-12deg)}96%{transform:translate(0,4px) scale(1.12,.85)}}
-@keyframes duel-right{0%,100%{transform:translate(0,0)}20%{transform:translate(8px,0) rotate(10deg) scale(.9,1.08)}27%{transform:translate(0,4px) scale(1.1,.9)}33%{transform:translate(8px,5px) scale(1.12,.85)}42%{transform:translate(-14px,-8px) rotate(-8deg)}50%,62%{transform:translate(0,0)}73%{transform:translate(7px,6px) scale(1.15,.84)}81%{transform:translate(-48px,-30px) rotate(-15deg)}85%{transform:translate(-48px,-20px) scale(.85,1.12)}91%{transform:translate(0,-12px) rotate(12deg)}96%{transform:translate(0,4px) scale(1.12,.85)}}
-@keyframes duel-cast{0%,10%,24%,100%{transform:scale(1)}16%,20%{transform:scaleX(1.6) rotate(-12deg)}}
+@keyframes duel-left{0%,100%{transform:translate(0,0)}8%{transform:translate(-9px,5px) scale(1.12,.85)}17%{transform:translate(14px,-8px) rotate(8deg) scale(.95,1.06)}22%,33%{transform:translate(0,0)}47%,49%{transform:translate(-12px,-10px) rotate(-18deg)}50%{transform:translate(0,4px) scale(1.12,.86)}62%{transform:translate(0,0)}73%{transform:translate(-7px,6px) scale(1.15,.84)}81%{transform:translate(48px,-30px) rotate(15deg)}85%{transform:translate(48px,-20px) scale(.85,1.12)}91%{transform:translate(0,-12px) rotate(-12deg)}96%{transform:translate(0,4px) scale(1.12,.85)}}
+@keyframes duel-right{0%,100%{transform:translate(0,0)}22%,24%{transform:translate(8px,0) rotate(10deg) scale(.9,1.08)}27%{transform:translate(0,4px) scale(1.1,.9)}33%{transform:translate(8px,5px) scale(1.12,.85)}42%{transform:translate(-14px,-8px) rotate(-8deg)}50%,62%{transform:translate(0,0)}73%{transform:translate(7px,6px) scale(1.15,.84)}81%{transform:translate(-48px,-30px) rotate(-15deg)}85%{transform:translate(-48px,-20px) scale(.85,1.12)}91%{transform:translate(0,-12px) rotate(12deg)}96%{transform:translate(0,4px) scale(1.12,.85)}}
 @keyframes duel-charge{0%,4%,20%,100%{opacity:0;transform:scale(.6) rotate(0)}10%{opacity:.55;transform:scale(1.05) rotate(45deg)}16%{opacity:0;transform:scale(1.3) rotate(90deg)}}
 @keyframes duel-bolt{0%,15%,25%,100%{opacity:0;transform:translateX(0) scale(.3)}16%{opacity:1;transform:translateX(0) scale(.65)}22%{opacity:1;transform:translateX(calc(var(--direction)*100px)) scale(1)}24%{opacity:0;transform:translateX(calc(var(--direction)*106px)) scale(1.5)}}
 @keyframes duel-impact{0%,79%,91%,100%{opacity:0;transform:scale(.2) rotate(-30deg)}83%{opacity:1;transform:scale(1.25) rotate(5deg)}89%{opacity:0;transform:scale(1.8) rotate(35deg)}}
@@ -578,4 +573,16 @@ body,.chat-form textarea{font-family:Geist,Arial,sans-serif}
 @keyframes duel-shards{0%,81%,96%,100%{opacity:0;transform:rotate(var(--angle)) translateY(0)}84%{opacity:1}95%{opacity:0;transform:rotate(var(--angle)) translateY(-78px) rotate(100deg)}}
 @keyframes duel-smoke{0%,17%,33%,100%{opacity:0;transform:scale(.5)}21%{opacity:.4}32%{opacity:0;transform:translate(-23px,-8px) scale(2.6)}}
 @keyframes duel-float{50%{transform:translateY(-9px) rotate(90deg)}}
+/* Expressions follow the incoming spell: surprise, indignation, recovery. */
+.duel-fighter{--reaction-delay:-4.5s}
+.duel-fighter-right{--reaction-delay:0s}
+.duel-eye{animation:duel-react-eyes 6s linear var(--reaction-delay) infinite}
+.duel-eye:after{animation:duel-react-pupils 6s linear var(--reaction-delay) infinite}
+.duel-eye:before{content:'';position:absolute;z-index:1;left:-1px;right:-1px;top:0;height:3px;border-radius:3px;background:#42334d;opacity:0;--brow-angle:18deg;animation:duel-react-brows 6s linear var(--reaction-delay) infinite}
+.duel-eye:nth-child(2):before{--brow-angle:-18deg}
+.duel-smile{box-sizing:border-box;animation:duel-react-mouth 6s linear var(--reaction-delay) infinite}
+@keyframes duel-react-eyes{0%,20%,42%,100%{transform:rotate(-6deg) scale(1)}22%,24%{transform:rotate(0) scale(1.08,1.13)}25%,27%{transform:scale(1.05,.15)}29%,36%{transform:rotate(0) scale(1,.8)}}
+@keyframes duel-react-pupils{0%,20%,42%,100%{transform:scale(1)}22%,24%{transform:translateY(-3px) scale(.65)}29%,36%{transform:translateY(-2px) scale(.95)}}
+@keyframes duel-react-brows{0%,27%,41%,100%{opacity:0;transform:translateY(-5px) rotate(0)}29%,36%{opacity:1;transform:translateY(1px) rotate(var(--brow-angle))}}
+@keyframes duel-react-mouth{0%,20%,42%,100%{height:5px;bottom:8px;border:0 solid #42334d;border-bottom-width:2px;border-radius:0 0 50% 50%;background:transparent;transform:scale(1)}22%,26%{height:9px;bottom:5px;border:2px solid #42334d;border-radius:50%;background:#42334d;transform:scale(.8,1)}29%,36%{height:5px;bottom:6px;border:0 solid #42334d;border-top-width:2px;border-radius:50% 50% 0 0;background:transparent;transform:scale(1.1,1)}}
 @media(prefers-reduced-motion:reduce){.options-duel *{animation:none!important;will-change:auto}.duel-fighter-left{transform:translateX(20px)}.duel-fighter-right{transform:translateX(-20px)}}

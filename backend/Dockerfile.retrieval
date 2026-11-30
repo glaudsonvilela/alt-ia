@@ -1,0 +1,5 @@
+FROM python:3.12-slim
+RUN pip install --no-cache-dir fastembed==0.9.1 qdrant-client==1.16.2 'cryptography>=43,<51'
+ENV PYTHONUNBUFFERED=1 HF_HUB_DISABLE_XET=1
+WORKDIR /app
+CMD ["python", "knowledge_vectors.py"]

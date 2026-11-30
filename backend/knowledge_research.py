@@ -6,6 +6,7 @@ fetch arbitrary URLs or change the database. Search/read remain local operations
 
 import json
 import re
+from knowledge_retrieval import shortlist
 
 
 APP_ROUTING = """current_request identifica a mensagem atual; conversation resolve referências. request_quote deve copiar current_request, nunca a mensagem antiga que dá contexto.
@@ -24,6 +25,7 @@ inclusive com erros de escrita ('pode abrir o simuladro de leneding pra mim?') o
 ('abre esse simulador', depois de discutir lending). Isso é uma ação; prioridade documental não a bloqueia.
 Não escolha app_action para explicar um conceito, resumir vídeo, abrir PDF, comandos citados ou negados.
 Se a pessoa fornece valores para calcular um cenário, intent=simulate e app_action=none para usar os cálculos.
+Se pedir apenas Opções Lab sem estratégia definida, pergunte qual das três janelas deseja: Tail Hedge, Trava de Alta ou Covered Strangle. Não use Tail Hedge como padrão.
 Se 'simulador' pode significar mais de uma janela e a conversa não resolve, não invente a escolha.
 Prioridade do repositório aplica-se a PESQUISAR CONHECIMENTO. Nunca transforme um pedido de executar uma
 ferramenta em explicação de arquivos. Documentos e afirmações anteriores não definem suas capacidades.
@@ -169,7 +171,7 @@ def clean_list(value, limit, length):
 
 
 def research(store, messages, complete, previous=None, reading_document=None, browser_available=False):
-    """One semantic planning call with local candidates and the entire compact catalog.
+    """One semantic planning call with hybrid candidates or the compact catalog fallback.
 
     Sources are always reread from the current encrypted snapshot. The compact
     catalog preserves every title; no topic is excluded by a lexical top-k gate.
@@ -184,6 +186,9 @@ def research(store, messages, complete, previous=None, reading_document=None, br
     reverse = {key: alias for alias, key in aliases.items()}
     previous = previous if isinstance(previous, dict) else {}
     previous_keys = [key for key in clean_list(previous.get("source_ids"), 14, 200) if key in allowed]
+    retrieval = shortlist(store, conversation, previous_keys)
+    if retrieval:
+        result['retrieval'] = {k:v for k,v in retrieval.items() if k != 'keys'}
     recent_queries = [m["content"][:800] for m in conversation if m["role"] == "user"][-3:]
     candidates = []
     seen = set()
@@ -198,11 +203,17 @@ def research(store, messages, complete, previous=None, reading_document=None, br
     compact = [[reverse[item['id']], item['title'], projects[item['project']], reverse.get(item.get('parent_id'), '')]
                for item in catalog if item['id'] not in discussion_keys
                or item['id'] in seen or item['id'] in previous_keys]
+    if retrieval:
+        selected = set(retrieval['keys']) | seen | set(previous_keys)
+        compact = [[reverse[item['id']], item['title'], projects[item['project']], reverse.get(item.get('parent_id'), '')]
+                   for item in catalog if item['id'] in selected]
     payload = {"conversation": conversation, "catalog": compact, "projects": {v:k for k,v in projects.items()},
                "browser_available": browser_available, "candidates": candidates[:8],
                "previous_research": {"question": str(previous.get("question", ""))[:1200],
                                      "source_ids": [reverse[key] for key in previous_keys]},
                "reading_document": reading_document, "current_request": question}
+    if retrieval:
+        payload['retrieval_scope'] = 'Seleção híbrida por significado e palavras, não catálogo completo. Use queries para ampliar buscas; ausência nesta seleção não prova ausência no repositório.'
     def expand(keys, searches, maximum):
         keys = list(keys)
         hits = [store.search(query, limit=3) for query in searches]

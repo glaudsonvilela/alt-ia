@@ -179,3 +179,17 @@ As capas limitam download e renderização a 25 segundos, liberando a fila mesmo
 ### MOV fragmentado
 
 `knowledge_fragmented.py` usa o índice TFRA de MOVs fragmentados para buscar diretamente o intervalo de áudio ou imagem. Reajusta os offsets absolutos TFHD ao montar a entrada temporária em RAM e mantém os timestamps originais para recorte. A duração é conferida nos pacotes do último fragmento. Cada leitura é limitada a 32 MiB; não há gravação de mídia em disco. MOVs sem esse índice continuam com o leitor convencional. `test_knowledge_fragmented.py` compara amostras do áudio recortado com a decodificação integral de uma mídia sintética em memória e verifica a leitura visual e rejeição de índices inválidos.
+
+### Busca híbrida com Qdrant
+
+`backend/compose.retrieval.yml` adiciona `alt-ia-qdrant` e `alt-ia-retrieval` à rede interna, sem publicar portas. Defina `ALT_IA_HOST_HOME` para o diretório do usuário do servidor antes de executar o Compose. O serviço usa FastEmbed com `minishlab/potion-multilingual-128M`, multilíngue e local, para indexar os trechos da base autorizada. O Qdrant recebe vetores e referências; o texto continua na base criptografada. O armazenamento do Qdrant é temporário em RAM; checkpoints de embeddings em `vector-cache/embeddings.sqlite.enc` são criptografados com a chave da base. O volume de modelos contém somente pesos públicos.
+
+A cada minuto, o indexador verifica mudanças e atualiza somente trechos alterados, removendo referências excluídas. `/health` na porta interna 8820 informa conclusão e contagens sem conteúdo. Durante a indexação, falha ou demora maior que 1,5 segundo, o chat usa o catálogo e a busca anteriores. `knowledge_retrieval_config.json` permite desativar a integração sem apagar dados.
+
+`knowledge_retrieval.py` combina ranks semânticos do Qdrant com BM25 local e inclui documentos anteriores e relações com anexos. Valida o digest de cada fonte contra a base atual. A seleção reduz o catálogo enviado ao planejador, sem apagar conhecimento nem tratar ausência na seleção como inexistência. Novos índices e modelos precisam ser avaliados com perguntas representativas antes da ativação.
+
+Validação inicial em 30/11/2026: busca híbrida em cinco assuntos levou 28–66 ms; uma pergunta de proteção de carteira teve a preparação reduzida de 7.453 para 4.500 ms e o pedido ao planejador de 34.097 para 17.616 caracteres. É uma comparação pontual, não um SLA nem o tempo total de geração. Testes de fallback e validação: `python -m unittest test_knowledge_retrieval test_knowledge_pipeline` dentro do backend com as dependências instaladas.
+
+### Janelas de opções
+
+Tail Hedge, Trava de Alta e Covered Strangle têm formulários independentes e IDs únicos. Apenas Trava de Alta possui seletor de modalidade (renda/acumulação). O histórico da conversa resolve pedidos abreviados; correções explícitas prevalecem e pedidos ambíguos não devem escolher pool ou Tail Hedge por padrão. Nenhum atalho foi adicionado à página inicial. Os resultados continuam no cartão de simulação do chat, com cálculos do motor original e animação durante a consulta.

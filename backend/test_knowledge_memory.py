@@ -98,6 +98,22 @@ class MemoryTest(unittest.TestCase):
         self.store.prioritize_content([self.record['parent_key']])
         self.assertEqual(self.worker.claim()[0],self.record['key'])
 
+    def test_priority_never_waits_for_worker_or_rewrites_completed_content(self):
+        import fcntl
+        import time
+        from unittest.mock import patch
+        with (self.root / 'sync.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            started = time.monotonic()
+            self.assertFalse(self.store.prioritize_content([self.record['key']]))
+            self.assertLess(time.monotonic() - started, .2)
+        self.assertEqual(self.store.db.execute('SELECT status FROM content_jobs').fetchone()[0], 'pending')
+        self.store.db.execute("UPDATE content_jobs SET status='complete'")
+        with patch.object(self.store, '_reload') as reload, patch.object(self.store, 'save') as save:
+            self.assertFalse(self.store.prioritize_content([self.record['key']]))
+            reload.assert_not_called()
+            save.assert_not_called()
+
     def test_latest_request_precedes_other_urgent_content(self):
         from unittest.mock import patch
         second={**self.record,'key':'7:message:9:attachment:10','parent_key':'7:message:9','title':'AAA earlier request'}

@@ -467,23 +467,38 @@ class KnowledgeStore:
         return written
 
     def prioritize_content(self, keys):
-        """Queue requested sources and their attachments without running extraction in chat."""
-        if not keys:
-            return
-        with self.lock, (self.path.parent / 'sync.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            self._reload(force=True)
-            changed = False
-            with self.db:
-                for key in keys[:14]:
-                    rows = self.db.execute('''SELECT j.source_key FROM content_jobs j
-                        WHERE (j.source_key=? OR j.source_key IN (SELECT child_key FROM source_links WHERE parent_key=?))
-                        AND j.status IN ('pending','processing','retry')''', (key,key)).fetchall()
-                    for (source_key,) in rows:
-                        self.db.execute('INSERT OR REPLACE INTO content_priority VALUES (?,?)', (source_key,time.time()))
-                        changed = True
-            if changed:
+        """Best-effort priority hint; chat must never wait for an importer/worker.
+
+        Pending jobs remain in the worker's normal queue when a writer is busy.
+        Completed sources need no write or forced full-snapshot reload.
+        """
+        if not keys or not self.lock.acquire(blocking=False):
+            return False
+        try:
+            def pending():
+                return list(dict.fromkeys(row[0] for key in keys[:14]
+                    for row in self.db.execute("""SELECT j.source_key FROM content_jobs j
+                        WHERE (j.source_key=? OR j.source_key IN
+                            (SELECT child_key FROM source_links WHERE parent_key=?))
+                        AND j.status IN ('pending','retry')""", (key,key))))
+            if not pending():
+                return False
+            with (self.path.parent / 'sync.lock').open('a') as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                self._reload()
+                jobs = pending()
+                if not jobs:
+                    return False
+                with self.db:
+                    self.db.executemany('INSERT OR REPLACE INTO content_priority VALUES (?,?)',
+                                        [(key,time.time()) for key in jobs])
                 self.save()
+                return True
+        finally:
+            self.lock.release()
 
     def discussion_parents(self, keys):
         with self.lock:

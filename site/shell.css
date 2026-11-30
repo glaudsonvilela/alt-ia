@@ -550,10 +550,32 @@ body,.chat-form textarea{font-family:Geist,Arial,sans-serif}
 .duel-impact i:nth-child(2){left:40px;top:7px}.duel-impact i:nth-child(3){left:3px;top:40px}.duel-impact i:nth-child(4){left:40px;top:36px}
 .duel-orbit{position:absolute;width:10px;height:10px;background:#b587d433;animation:duel-float 3.2s ease-in-out infinite}
 .duel-orbit-one{left:30%;top:27px;border-radius:3px}.duel-orbit-two{right:23%;top:42px;border-radius:50%;animation-delay:-1.6s}
-@keyframes duel-left{0%,100%{transform:translate(0,0) scale(1)}12%{transform:translate(-8px,3px) scale(1.08,.88)}23%{transform:translate(54px,-18px) rotate(12deg) scale(.94,1.06)}28%{transform:translate(58px,-2px) rotate(8deg) scale(1.12,.86)}38%{transform:translate(18px,-12px) rotate(-8deg)}50%{transform:translate(0,0)}73%{transform:translate(25px,0) rotate(-14deg) scale(.88,1.1)}80%{transform:translate(-8px,-9px) rotate(-18deg)}90%{transform:translate(0,3px) scale(1.1,.86)}}
-@keyframes duel-right{0%,100%{transform:translate(0,0)}23%{transform:translate(-25px,0) rotate(14deg) scale(.88,1.1)}30%{transform:translate(8px,-9px) rotate(18deg)}40%{transform:translate(0,3px) scale(1.1,.86)}50%{transform:translate(0,0)}62%{transform:translate(8px,3px) scale(1.08,.88)}73%{transform:translate(-54px,-18px) rotate(-12deg) scale(.94,1.06)}78%{transform:translate(-58px,-2px) rotate(-8deg) scale(1.12,.86)}88%{transform:translate(-18px,-12px) rotate(8deg)}}
-@keyframes duel-punch{0%,16%,38%,100%{transform:scaleX(1)}23%,28%{transform:scaleX(1.5)}}
-@keyframes duel-impact{0%,42%,70%,100%{opacity:0;transform:scale(.3) rotate(-25deg)}48%{opacity:1;transform:scale(.85) rotate(0)}60%{opacity:0;transform:scale(1.4) rotate(25deg)}}
-@keyframes duel-smoke{0%,25%,55%,100%{opacity:0;transform:translate(0,0) scale(.5)}30%{opacity:.3}50%{opacity:0;transform:translate(-20px,-12px) scale(2)}}
+/* A six-second choreography: charge, cast, block, counter, collide, recover. */
+.options-duel{height:190px}
+.duel-fighter{animation-duration:6s;animation-timing-function:cubic-bezier(.36,0,.24,1)}
+.duel-glove{animation:duel-cast 6s infinite}
+.duel-fighter-right .duel-glove{animation-delay:-4.5s}
+.duel-trail{animation:duel-smoke 6s infinite}
+.duel-fighter-right .duel-trail{animation-delay:-4.5s}
+.duel-impact{top:79px;animation:duel-impact 6s infinite;filter:drop-shadow(0 0 8px #ffce8c)}
+.duel-aura{position:absolute;top:65px;width:74px;height:74px;border:1px solid currentColor;border-radius:24%;opacity:0;animation:duel-charge 6s infinite;box-shadow:inset 0 0 16px currentColor}
+.duel-aura-left{left:calc(50% - 121px);color:#f49bb7}
+.duel-aura-right{left:calc(50% + 47px);color:#89aff3;animation-delay:-4.5s}
+.duel-bolt{position:absolute;top:99px;width:25px;height:15px;border-radius:50%;opacity:0;color:#f49bb7;background:#fff1f7;box-shadow:0 0 9px currentColor,0 0 22px currentColor;animation:duel-bolt 6s linear infinite;--direction:1;left:calc(50% - 56px)}
+.duel-bolt:after{content:'';position:absolute;right:12px;top:4px;width:38px;height:7px;background:linear-gradient(90deg,transparent,currentColor);border-radius:50%}
+.duel-bolt-right{left:auto;right:calc(50% - 56px);color:#89aff3;--direction:-1;animation-delay:-4.5s}
+.duel-bolt-right:after{right:auto;left:12px;background:linear-gradient(270deg,transparent,currentColor)}
+.duel-shockwave{position:absolute;left:calc(50% - 34px);top:67px;width:68px;height:68px;border:2px solid #ffe2b8;border-radius:50%;opacity:0;animation:duel-ring 6s infinite}
+.duel-shards{position:absolute;left:50%;top:101px}
+.duel-shards i{position:absolute;width:5px;height:9px;background:#f8c68e;border-radius:2px;opacity:0;animation:duel-shards 6s infinite}
+@keyframes duel-left{0%,100%{transform:translate(0,0)}8%{transform:translate(-9px,5px) scale(1.12,.85)}17%{transform:translate(14px,-8px) rotate(8deg) scale(.95,1.06)}22%,33%{transform:translate(0,0)}42%{transform:translate(-12px,-10px) rotate(-18deg)}50%{transform:translate(0,4px) scale(1.12,.86)}62%{transform:translate(0,0)}73%{transform:translate(-7px,6px) scale(1.15,.84)}81%{transform:translate(48px,-30px) rotate(15deg)}85%{transform:translate(48px,-20px) scale(.85,1.12)}91%{transform:translate(0,-12px) rotate(-12deg)}96%{transform:translate(0,4px) scale(1.12,.85)}}
+@keyframes duel-right{0%,100%{transform:translate(0,0)}20%{transform:translate(8px,0) rotate(10deg) scale(.9,1.08)}27%{transform:translate(0,4px) scale(1.1,.9)}33%{transform:translate(8px,5px) scale(1.12,.85)}42%{transform:translate(-14px,-8px) rotate(-8deg)}50%,62%{transform:translate(0,0)}73%{transform:translate(7px,6px) scale(1.15,.84)}81%{transform:translate(-48px,-30px) rotate(-15deg)}85%{transform:translate(-48px,-20px) scale(.85,1.12)}91%{transform:translate(0,-12px) rotate(12deg)}96%{transform:translate(0,4px) scale(1.12,.85)}}
+@keyframes duel-cast{0%,10%,24%,100%{transform:scale(1)}16%,20%{transform:scaleX(1.6) rotate(-12deg)}}
+@keyframes duel-charge{0%,4%,20%,100%{opacity:0;transform:scale(.6) rotate(0)}10%{opacity:.55;transform:scale(1.05) rotate(45deg)}16%{opacity:0;transform:scale(1.3) rotate(90deg)}}
+@keyframes duel-bolt{0%,15%,25%,100%{opacity:0;transform:translateX(0) scale(.3)}16%{opacity:1;transform:translateX(0) scale(.65)}22%{opacity:1;transform:translateX(calc(var(--direction)*100px)) scale(1)}24%{opacity:0;transform:translateX(calc(var(--direction)*106px)) scale(1.5)}}
+@keyframes duel-impact{0%,79%,91%,100%{opacity:0;transform:scale(.2) rotate(-30deg)}83%{opacity:1;transform:scale(1.25) rotate(5deg)}89%{opacity:0;transform:scale(1.8) rotate(35deg)}}
+@keyframes duel-ring{0%,81%,96%,100%{opacity:0;transform:scale(.2)}83%{opacity:.75;transform:scale(.6)}94%{opacity:0;transform:scale(2.5)}}
+@keyframes duel-shards{0%,81%,96%,100%{opacity:0;transform:rotate(var(--angle)) translateY(0)}84%{opacity:1}95%{opacity:0;transform:rotate(var(--angle)) translateY(-78px) rotate(100deg)}}
+@keyframes duel-smoke{0%,17%,33%,100%{opacity:0;transform:scale(.5)}21%{opacity:.4}32%{opacity:0;transform:translate(-23px,-8px) scale(2.6)}}
 @keyframes duel-float{50%{transform:translateY(-9px) rotate(90deg)}}
 @media(prefers-reduced-motion:reduce){.options-duel *{animation:none!important;will-change:auto}.duel-fighter-left{transform:translateX(20px)}.duel-fighter-right{transform:translateX(-20px)}}

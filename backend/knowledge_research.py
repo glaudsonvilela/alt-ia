@@ -7,6 +7,7 @@ fetch arbitrary URLs or change the database. Search/read remain local operations
 import json
 import re
 from knowledge_retrieval import shortlist
+from dapp_registry import DAPP_ROUTING
 
 
 APP_ROUTING = """current_request identifica a mensagem atual; conversation resolve referências. request_quote deve copiar current_request, nunca a mensagem antiga que dá contexto.
@@ -42,7 +43,7 @@ def requested_app_action(plan, messages):
     return action['kind'] if quote in messages[-1]['content'] else None
 
 
-BROWSER_ROUTING = APP_ROUTING + """A IA interpreta a intenção; o agente é seu braço de execução.
+BROWSER_ROUTING = APP_ROUTING + DAPP_ROUTING + """A IA interpreta a intenção; o agente é seu braço de execução.
 Inclua browser_action={"kind":"none|open_site", "request_quote":"trecho literal da última mensagem do usuário"}.
 open_site SOMENTE quando a pessoa solicita abrir/navegar um site ou aplicativo externo agora.
 Pedidos coloquiais como 'abre a Kamino pra mim' ou 'abra a Meteora' significam abrir o site/aplicativo

@@ -25,6 +25,7 @@ const agentIntro = document.querySelector('#agent-intro');
 const agentWindow = document.querySelector('#agent-window');
 const agentWindowHome = agentWindow?.parentElement;
 const agentStatus = document.querySelector('#agent-status');
+const agentTabs = document.querySelector('#agent-tabs');
 const agentUrl = document.querySelector('#agent-url');
 const agentImage = document.querySelector('#agent-image');
 const agentMedia = document.querySelector('#agent-media');
@@ -1444,6 +1445,7 @@ async function stopAgentSession() {
   stopAgentMedia();
   updateAgentDockMedia(null);
   agentStarted = false;
+  renderAgentTabs([]);
   agentLastShotKey = '';
   agentLastStatePollAt = 0;
   agentOwnerId = null;
@@ -1454,6 +1456,39 @@ async function stopAgentSession() {
   if (agentUrl) agentUrl.textContent = 'Sessão isolada · dados apagados ao encerrar';
   try { await agentRequest('session', {}, 'DELETE'); } catch { /* Idle expiration also closes the context. */ }
 }
+function renderAgentTabs(tabs, busy = false) {
+  if (!agentTabs) return;
+  const visible = Array.isArray(tabs) ? tabs.slice(0, 8) : [];
+  const key = JSON.stringify([visible.map(tab => [tab.id, tab.label, tab.active]), busy]);
+  if (agentTabs.dataset.state === key) return;
+  agentTabs.dataset.state = key;
+  agentTabs.hidden = visible.length < 2;
+  agentTabs.replaceChildren(...visible.map(tab => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = tab.label || 'Aplicativo';
+    button.dataset.tabId = String(tab.id);
+    button.setAttribute('aria-current', String(Boolean(tab.active)));
+    button.disabled = busy;
+    return button;
+  }));
+}
+agentTabs?.addEventListener('click', async event => {
+  const button = event.target.closest('button[data-tab-id]');
+  if (!button || button.disabled || button.getAttribute('aria-current') === 'true') return;
+  agentTabs.querySelectorAll('button').forEach(item => { item.disabled = true; });
+  try {
+    const state = await agentRequest('select-tab', { id: button.dataset.tabId });
+    stopAgentMedia();
+    updateAgentDockMedia(null);
+    renderAgentTabs(state.tabs);
+    await refreshAgentWindow(true);
+  } catch (error) {
+    if (agentStatus) agentStatus.textContent = error.message;
+    agentTabs.dataset.state = '';
+    await refreshAgentWindow(true);
+  }
+});
 async function refreshAgentWindow(force = false) {
   if (!agentStarted || agentRefreshing || (document.hidden && !agentPipWindow)) return;
   const playing = Boolean(agentCurrentVideo);
@@ -1466,6 +1501,7 @@ async function refreshAgentWindow(force = false) {
     const state = await response.json();
     if (!response.ok) throw new Error(state.error || 'Sessão encerrada.');
     agentWasRunning = Boolean(state.running);
+    renderAgentTabs(state.tabs, Boolean(state.running));
     if (agentStatus && !playing) agentStatus.textContent = state.running ? 'Navegando e analisando…' : state.status || 'Pronto';
     if (agentPipStatus && (state.running || !agentPipHasReply) && !agentDockBusy) agentPipStatus.textContent = state.running ? 'Navegando e analisando…' : state.status || 'Pronto';
     if (state.running && !agentPipHasReply && state.title) agentDockSpeech.textContent = `Estou vendo “${state.title.slice(0, 90)}” e conferindo os detalhes. 🔎`;

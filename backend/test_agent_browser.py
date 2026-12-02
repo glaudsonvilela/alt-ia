@@ -7,12 +7,37 @@ import agent_browser
 class AgentBrowserTests(unittest.TestCase):
     def test_simple_open_stops_after_verified_navigation(self):
         blank = {'url': 'about:blank', 'elements': []}
-        page = {'url': 'https://kamino.com/home', 'status': 'Pronto para navegar'}
+        page = {'url': 'https://example.com/', 'status': 'Pronto para navegar'}
         with patch.object(agent_browser, 'worker_call', side_effect=[blank, page]), \
              patch.object(agent_browser, 'choose_action', return_value={'action': 'navigate', 'url': page['url']}) as model:
-            result = agent_browser.run('Abra o site da Kamino Finance.', 'a'*48, 'test')
+            result = agent_browser.run('Abra o site de exemplo.', 'a'*48, 'test')
         self.assertEqual(result['url'], page['url'])
         self.assertEqual(model.call_count, 1)
+
+    def test_known_dapps_open_without_search_or_model(self):
+        pages = [{'url':'https://kamino.com/home','status':'Pronto para navegar'},
+                 {'url':'https://pro.aave.com/','status':'Pronto para navegar'}]
+        with patch.object(agent_browser, 'worker_call', return_value={'opened':pages, 'url':pages[0]['url']}) as worker, \
+             patch.object(agent_browser, 'choose_action') as model, patch.object(agent_browser, 'search_web') as search:
+            result = agent_browser.run('quero abrir Kaminom, Aave e etc', 'a'*48, 'test')
+        self.assertIn('Kamino, Aave', result['reply'])
+        self.assertIn('abas', result['reply'])
+        self.assertEqual(worker.call_args.args[1], '/sessions/' + 'a'*48 + '/open-tabs')
+        self.assertEqual([tab['url'] for tab in worker.call_args.args[3]['tabs']], [item['url'] for item in pages])
+        model.assert_not_called()
+        search.assert_not_called()
+
+    def test_partial_failure_and_unexpected_redirect_are_not_success(self):
+        for failed in [{'url':'https://pro.aave.com/','status':'Site indisponível (403).'},
+                       {'url':'https://unexpected.example/','status':'Pronto para navegar'}, {}]:
+            pages = [{'url':'https://kamino.com/home','status':'Pronto para navegar'}, failed]
+            with patch.object(agent_browser, 'worker_call', return_value={'opened':pages}), \
+                 patch.object(agent_browser, 'choose_action') as model:
+                result = agent_browser.run('Abre Kamino e Aave', 'a'*48, 'test')
+            self.assertIn('Abri Kamino', result['reply'])
+            self.assertIn('Não consegui carregar o dApp de Aave', result['reply'])
+            self.assertEqual(len(result['steps']), 1)
+            model.assert_not_called()
 
     def test_failed_navigation_is_not_reported_as_open(self):
         page = {'url': 'https://kamino.com/home', 'status': 'Não foi possível carregar esta página.'}

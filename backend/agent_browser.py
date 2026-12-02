@@ -13,6 +13,7 @@ import urllib.request
 from usage_meter import record as record_usage
 
 from research_agent import search_web
+from dapp_registry import direct_dapps, reached_dapp, DAPP_ROUTING
 
 WORKER = os.environ.get("ALT_IA_BROWSER_URL", "http://alt-ia-browser:8822")
 MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
@@ -230,7 +231,7 @@ def choose_action(task, snapshot, steps, api_key, search_results=None, context=N
         "truncated": bool(snapshot.get("truncated")), "elements": snapshot.get("elements", [])[:70]},
         "resultados_da_busca": (search_results or [])[:7]}
     for attempt in range(2):
-        messages = [{"role": "system", "content": system + "\n" + PRIVACY_POLICY},
+        messages = [{"role": "system", "content": system + DAPP_ROUTING + "\n" + PRIVACY_POLICY},
                     {"role": "user", "content": json.dumps(redact_tree(evidence), ensure_ascii=False)}]
         if attempt:
             messages.append({"role": "user", "content": "Escolha a próxima ação e responda apenas um objeto JSON válido."})
@@ -274,6 +275,22 @@ def run(task, session_id, api_key, context=None):
     if not isinstance(task, str) or not 1 <= len(task.strip()) <= 1500:
         raise ValueError("Descreva o que o agente deve fazer.")
     context = safe_agent_context(context)
+    targets = direct_dapps(task)
+    if targets:
+        result = worker_call('POST', session_path(session_id, '/open-tabs'), api_key,
+                             {'tabs': [{'label': item['name'], 'url': item['url']} for item in targets]}, timeout=30)
+        outcomes = result.get('opened', [])
+        opened, failed = [], []
+        for index, target in enumerate(targets):
+            state = outcomes[index] if index < len(outcomes) else {}
+            (opened if reached_dapp(target, state) else failed).append(target['name'])
+        reply = ('✅ Abri ' + ', '.join(opened) + ' na janela do agente.' if opened else '')
+        if len(opened) > 1:
+            reply += ' Você pode alternar pelas abas.'
+        if failed:
+            reply += ('\n\n' if reply else '') + 'Não consegui carregar o dApp de ' + ', '.join(failed) + ' agora. Você pode pedir para tentar novamente.'
+        return {'reply': reply, 'speech': reply, 'mode': 'agent', 'url': result.get('url'),
+                'steps': ['Abriu o dApp de ' + name for name in opened], 'tabs': result.get('tabs', [])}
     steps = []
     snapshot = worker_call("GET", session_path(session_id, "/snapshot"), api_key)
     search_results = []

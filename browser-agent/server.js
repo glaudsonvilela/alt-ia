@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { BrowserManager, bounded } from './browser-lifecycle.js';
+import { registerTab, selectTab, tabStates, openTabs } from './browser-tabs.js';
 
 const token = readFileSync('/run/secrets/browser-token', 'utf8').trim();
 const sessions = new Map();
@@ -99,7 +100,7 @@ function json(res, status, value) {
 async function sessionStatus(session) {
   if (session.page.isClosed() || !session.context.browser()?.isConnected()) throw Error('Sessão encerrada.');
   return { url: session.page.url(), title: session.title || '',
-    status: session.status, updated: session.updated, cursor: session.cursor || null };
+    status: session.status, updated: session.updated, cursor: session.cursor || null, tabs: tabStates(session) };
 }
 async function input(req) {
   let raw = '';
@@ -124,7 +125,7 @@ async function snapshot(session) {
         /enviar|comprar|vender|confirmar|apagar|excluir|transferir|pagar|publicar|salvar|send|buy|sell|delete|transfer|pay|publish|save/i.test(label);
       return { index, kind, label, inputType, x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2), risky, url: kind === 'a' ? el.href : '' };
     }).filter(Boolean)).catch(() => []),
-    status: session.status, updated: session.updated, cursor: session.cursor || null };
+    status: session.status, updated: session.updated, cursor: session.cursor || null, tabs: tabStates(session) };
 }
 function ocrImage(image) {
   return new Promise(resolve => {
@@ -227,16 +228,16 @@ http.createServer(async (req, res) => {
         const id = crypto.randomBytes(24).toString('hex');
         const session = { context, page, status: 'Pronto para abrir um site.', updated: Date.now(), lastAccess: Date.now(), cursor: null,
           image: null, cdp: null };
+        registerTab(session, page);
         page.on('load', () => touch(session));
         context.on('page', popup => {
           if (popup === session.page) return;
-          session.page = popup;
-          session.cdp = null;
-          session.image = null;
+          if ((session.tabs || []).filter(tab => !tab.page.isClosed()).length >= 8) { void popup.close(); return; }
+          const tab = registerTab(session, popup);
           popup.on('load', () => touch(session));
           popup.setDefaultTimeout(12000);
           popup.on('download', download => download.cancel());
-          session.status = 'Abrindo nova página';
+          if (!session.creatingTabs) { selectTab(session, tab.id); session.status = 'Abrindo nova página'; }
         });
         sessions.set(id, session);
         return id;
@@ -273,8 +274,16 @@ http.createServer(async (req, res) => {
     if (req.method !== 'POST') return json(res, 404, { error: 'Ação desconhecida.' });
     const data = await input(req);
     const action = parts[2];
-    if (action === 'navigate') {
+    if (action === 'open-tabs') {
+      const opened = await openTabs(session, data.tabs, safeUrl);
+      touch(session);
+      return json(res, 200, { ...await sessionStatus(session), opened });
+    } else if (action === 'select-tab') {
+      selectTab(session, String(data.id || ''));
+    } else if (action === 'navigate') {
       const url = await safeUrl(String(data.url || ''));
+      const tab = session.tabs.find(item => item.page === session.page);
+      if (tab) tab.label = new URL(url).hostname;
       session.status = `Abrindo ${new URL(url).hostname}`;
       try {
         const response = await session.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 });

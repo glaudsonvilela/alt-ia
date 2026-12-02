@@ -24,6 +24,7 @@ from wallet_lookup import WalletInputError, WalletUnavailable, parse_wallet_text
 from wallet_agent import analyze_wallet
 from research_agent import search_web
 from agent_browser import cookie_value, session_from_cookie, session_path, worker_call, run as run_browser_agent
+from dapp_registry import direct_dapps, dapp_task
 from lending_market import LendingMarketError, markets as lending_markets, market as lending_market, wallet as lending_wallet
 from access_auth import AuthError, AuthService, cookie_value as auth_cookie_value
 from history_store import HistoryStore
@@ -463,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     with agent_running_lock:
                         agent_running.discard(session_id)
-            actions = {"navigate", "manual-click", "type", "key", "scroll"}
+            actions = {"navigate", "manual-click", "type", "key", "scroll", "select-tab"}
             action = path.removeprefix("/api/agent/")
             if action not in actions:
                 return self.respond(404, {"error": "Ação desconhecida."})
@@ -774,6 +775,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {'reply':PRIVACY_REFUSAL,'mode':'general'})
             if news_request:
                 return self.respond(200, summarize_news(run_news_agent('Resumo das notícias de hoje')))
+            # An explicit protocol opening does not need document retrieval or a model call.
+            dapps = direct_dapps(user_text) if browser_available and not nerd_mode and simulation_request is None and wallet_request is None else []
+            if dapps:
+                return self.respond(200, {'agent_request': {'task': dapp_task(dapps)}, 'mode': 'agent'})
             decision = web_offer_decision(knowledge_token, self.authenticated_email, SCENARIO_SECRET, messages)
             if decision and not decision['accepted']:
                 return self.respond(200, {'reply':'Tudo bem. Continuamos por aqui com o material da Altside.', 'mode':'general'})

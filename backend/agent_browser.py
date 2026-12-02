@@ -1,5 +1,6 @@
 """Ephemeral browser sessions and read-only AI navigation for Modo Agente."""
 
+from privacy_guard import POLICY as PRIVACY_POLICY, redact_tree
 import hashlib
 import hmac
 import json
@@ -229,8 +230,8 @@ def choose_action(task, snapshot, steps, api_key, search_results=None, context=N
         "truncated": bool(snapshot.get("truncated")), "elements": snapshot.get("elements", [])[:70]},
         "resultados_da_busca": (search_results or [])[:7]}
     for attempt in range(2):
-        messages = [{"role": "system", "content": system},
-                    {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]
+        messages = [{"role": "system", "content": system + "\n" + PRIVACY_POLICY},
+                    {"role": "user", "content": json.dumps(redact_tree(evidence), ensure_ascii=False)}]
         if attempt:
             messages.append({"role": "user", "content": "Escolha a próxima ação e responda apenas um objeto JSON válido."})
         body = json.dumps({"model": MODEL, "messages": messages,

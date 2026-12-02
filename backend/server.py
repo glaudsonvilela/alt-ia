@@ -1,3 +1,4 @@
+from privacy_guard import POLICY as PRIVACY_POLICY, REFUSAL as PRIVACY_REFUSAL, blocked_request, redact_tree, redact_texts, PrivateStream, PrivacyUnavailable
 """Server-side proxy for the private Alt-IA chat."""
 from knowledge_http import byte_window
 
@@ -41,7 +42,7 @@ KEY_FILE = os.environ.get("ALT_IA_KEY_FILE", "/run/secrets/alt-ia-key")
 HOST = os.environ.get("ALT_IA_HOST", "172.17.0.1")
 PORT = int(os.environ.get("ALT_IA_PORT", "8811"))
 with open(os.path.join(os.path.dirname(__file__), "ALT_IA.md"), encoding="utf-8") as instructions_file:
-    SYSTEM_PROMPT = instructions_file.read()
+    SYSTEM_PROMPT = instructions_file.read() + "\n\n" + PRIVACY_POLICY
 
 with open(KEY_FILE, encoding="utf-8") as secret_file:
     API_KEY = secret_file.read().strip()
@@ -197,6 +198,8 @@ def safe_chat_context(value):
 
 
 def plan_knowledge(system, payload):
+    system += "\n" + PRIVACY_POLICY
+    payload = redact_tree(payload)
     body = json.dumps({"model": MODEL, "messages": [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
@@ -228,7 +231,7 @@ def knowledge_for(email, messages, context_token=None, reading_id=None, browser_
 def answer_nerd(messages, topic, previous_query, internal_sources=None, knowledge_result=None, deadline=None):
     """Research with reviewed public sources, then request the model's high reasoning level."""
     user_text = messages[-1]["content"]
-    research = search_web(user_text, topic, previous_query)
+    research = search_web(redact_texts([user_text])[0], topic, redact_texts([previous_query])[0] if previous_query else previous_query)
     internal_sources = internal_sources or []
     documents = KNOWLEDGE.documents_for([item["key"] for item in internal_sources]) if internal_sources else []
     if not research["sources"] and not internal_sources:
@@ -249,14 +252,15 @@ def answer_nerd(messages, topic, previous_query, internal_sources=None, knowledg
                     "Em estratégias, explique cenário, oportunidades, riscos e hipóteses; não prometa retorno nem simule números sem dados. "
                     "Seja detalhada quando isso ajudar, mas respeite pedidos de resposta curta. Use emojis com moderação e termine com uma pergunta pertinente.")
     evidence = [{"citation": f"[F{index}]", **source} for index, source in enumerate(research["sources"], 1)]
+    internal_sources = redact_tree(internal_sources)
     internal_evidence = [{"citation": f"[F{len(evidence) + index}]", "title": item["title"],
                           "project": item["project"], "excerpt": item["excerpt"],
                           "coverage": item["coverage"], "updated_at": item["updated_at"]}
                          for index, item in enumerate(internal_sources, 1)]
     request_body = json.dumps({"model": MODEL,
-        "messages": [{"role": "system", "content": instructions},
-                     *([{"role": "system", "content": delivery_prompt(documents)}] if internal_sources else []),
-                     *messages[-40:-1],
+        "messages": [{"role": "system", "content": instructions + "\n" + PRIVACY_POLICY},
+                     *([{"role": "system", "content": delivery_prompt(redact_tree(documents))}] if internal_sources else []),
+                     *redact_tree(messages[-40:-1]),
                      {"role": "user", "content": json.dumps({"pedido": user_text, "modo": topic,
                                                            "fontes_publicas": evidence,
                                                            "fontes_internas": internal_evidence,
@@ -295,6 +299,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def respond(self, status, payload, extra_headers=None):
+        if status < 400 and (self.path == '/api/chat' or self.path.startswith('/api/agent/') or self.path == '/api/history'):
+            try:
+                payload = redact_tree(payload)
+            except PrivacyUnavailable:
+                status, payload = 503, {'error':'A verificação de privacidade está indisponível. Tente novamente em instantes.'}
         if getattr(self, "streaming", False):
             return self.stream_event({"result": payload} if status < 400 else {"error": payload.get("error", "Resposta interrompida")})
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -447,6 +456,9 @@ class Handler(BaseHTTPRequestHandler):
                     agent_running.add(session_id)
             if path == "/api/agent/run":
                 try:
+                    if blocked_request(str(payload.get('task',''))):
+                        return self.respond(200, {'reply':PRIVACY_REFUSAL})
+                    payload = redact_tree(payload)
                     return self.respond(200, run_browser_agent(payload.get("task"), session_id, API_KEY, payload.get("context")))
                 finally:
                     with agent_running_lock:
@@ -758,6 +770,8 @@ class Handler(BaseHTTPRequestHandler):
             request_started = time.monotonic()
             deadline = request_started + 88
             user_text = messages[-1]["content"]
+            if blocked_request(user_text):
+                return self.respond(200, {'reply':PRIVACY_REFUSAL,'mode':'general'})
             if news_request:
                 return self.respond(200, summarize_news(run_news_agent('Resumo das notícias de hoje')))
             decision = web_offer_decision(knowledge_token, self.authenticated_email, SCENARIO_SECRET, messages)
@@ -885,6 +899,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, simulation)
             web_sources, web_prompt = [], None
             if web_query:
+                web_query = redact_texts([web_query])[0]
                 search_started = time.monotonic()
                 try:
                     web_sources = search_web(web_query, 'research')['sources']
@@ -900,7 +915,7 @@ class Handler(BaseHTTPRequestHandler):
                     'Se pertinente, ofereça abrir uma das páginas depois; a pessoa escolhe. Se não houver resultados, '
                     'explique o alcance da busca sem afirmar inexistência nem inventar evidências.\n' + json.dumps({
                     'status':web_status, 'question':knowledge_result['question'], 'query':web_query, 'sources':web_sources}, ensure_ascii=False))
-            knowledge_prompt = evidence_prompt(knowledge_result) if knowledge_result else None
+            knowledge_prompt = evidence_prompt(redact_tree(knowledge_result)) if knowledge_result else None
             documents = KNOWLEDGE.documents_for([item["key"] for item in internal_sources]) if internal_sources else []
             focused = bool(knowledge_result and knowledge_result.get("depth") == "focused")
             request_body = json.dumps({
@@ -908,11 +923,11 @@ class Handler(BaseHTTPRequestHandler):
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                              *([{"role": "system", "content": knowledge_prompt}] if knowledge_prompt else []),
                              *([{'role':'system','content':web_prompt}] if web_prompt else []),
-                             {"role": "system", "content": delivery_prompt(documents)},
+                             {"role": "system", "content": delivery_prompt(redact_tree(documents))},
                              {"role": "system", "content": (
                                  "O navegador agente está disponível para abrir páginas e vídeos quando a pessoa pedir. Pesquisa pública de informações ocorre no chat sem janela. Se faltar evidência e não houve pesquisa, needs_web=true oferece pesquisar. Pedidos diretos de abrir são encaminhados pelo sistema. Use o contexto para resolver referências."
                                  if browser_available else "Pesquisa pública funciona neste dispositivo e responde no chat. A janela visual do navegador não está disponível; não afirme que abriu sites.")},
-                             *messages],
+                             *redact_tree(messages)],
                 "response_format": delivery_format(documents),
                 "max_tokens": (4096 if focused else 8192) if internal_sources else 3072,
                 "temperature": 0.35 if internal_sources else 0.7,
@@ -943,7 +958,9 @@ class Handler(BaseHTTPRequestHandler):
                     def emit_delta(delta):
                         self.timings.setdefault('first_token', (time.monotonic() - request_started) * 1000)
                         self.stream_event({"delta": delta})
-                    result = consume_stream(upstream, emit_delta, True, deadline)
+                    private_stream = PrivateStream(emit_delta)
+                    result = consume_stream(upstream, private_stream.feed, True, deadline)
+                    private_stream.finish()
                 else:
                     result = json.load(upstream)
             self.timings["generation"] = (time.monotonic() - generation_started) * 1000
@@ -963,6 +980,8 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, {**presentation, "model": MODEL, "mode": "general", "knowledge_state": knowledge_state,
                                'research': web_sources, 'nerd_query': web_query,
                                'timings_ms': {k:round(v) for k,v in self.timings.items()}})
+        except PrivacyUnavailable:
+            self.respond(503, {"error":"A verificação de privacidade está indisponível. Tente novamente em instantes."})
         except (BrokenPipeError, ConnectionResetError):
             pass
         except urllib.error.HTTPError as error:

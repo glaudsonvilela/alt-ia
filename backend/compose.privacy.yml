@@ -1,0 +1,20 @@
+services:
+  privacy:
+    image: alt-ia-privacy:1
+    build:
+      context: .
+      dockerfile: Dockerfile.privacy
+    container_name: alt-ia-privacy
+    restart: unless-stopped
+    networks: [alt-ia-internal]
+    mem_limit: 768m
+    cpus: 1
+    read_only: true
+    tmpfs: [/tmp:size=32m]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    logging:
+      options: {max-size: 5m, max-file: '2'}
+networks:
+  alt-ia-internal:
+    external: true

@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { BrowserManager, bounded } from './browser-lifecycle.js';
 import { registerTab, selectTab, tabStates, openTabs } from './browser-tabs.js';
+import { demoStatus, routeDemo, runDemo } from './demo-aave.js';
+import { BrowserStream } from './browser-stream.js';
 
 const token = readFileSync('/run/secrets/browser-token', 'utf8').trim();
 const sessions = new Map();
@@ -89,8 +91,9 @@ const proxyPort = proxy.address().port;
 const browserManager = new BrowserManager(() => chromium.launch({
   headless: false, timeout: 8000,
   args: ['--no-sandbox', '--disable-dev-shm-usage', '--mute-audio',
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
     `--proxy-server=http://127.0.0.1:${proxyPort}`, '--proxy-bypass-list=<-loopback>'],
-}), () => sessions.clear());
+}), () => { for (const session of sessions.values()) void session.stream?.close(); sessions.clear(); });
 
 function json(res, status, value) {
   const body = JSON.stringify(value);
@@ -100,7 +103,7 @@ function json(res, status, value) {
 async function sessionStatus(session) {
   if (session.page.isClosed() || !session.context.browser()?.isConnected()) throw Error('Sessão encerrada.');
   return { url: session.page.url(), title: session.title || '',
-    status: session.status, updated: session.updated, cursor: session.cursor || null, tabs: tabStates(session) };
+    status: session.status, updated: session.updated, cursor: session.cursor || null, tabs: tabStates(session), demo: demoStatus(session) };
 }
 async function input(req) {
   let raw = '';
@@ -125,7 +128,7 @@ async function snapshot(session) {
         /enviar|comprar|vender|confirmar|apagar|excluir|transferir|pagar|publicar|salvar|send|buy|sell|delete|transfer|pay|publish|save/i.test(label);
       return { index, kind, label, inputType, x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2), risky, url: kind === 'a' ? el.href : '' };
     }).filter(Boolean)).catch(() => []),
-    status: session.status, updated: session.updated, cursor: session.cursor || null, tabs: tabStates(session) };
+    status: session.status, updated: session.updated, cursor: session.cursor || null, tabs: tabStates(session), demo: demoStatus(session) };
 }
 function ocrImage(image) {
   return new Promise(resolve => {
@@ -192,6 +195,7 @@ async function closeSession(id) {
   const session = sessions.get(id);
   if (!session) return;
   sessions.delete(id);
+  await session.stream?.close();
   await bounded(session.context.close(), 2000, 'context_close_timeout').catch(() => {});
 }
 function touch(session) {
@@ -206,8 +210,10 @@ http.createServer(async (req, res) => {
   try {
     if (req.method === 'POST' && parts.length === 1 && parts[0] === 'sessions') {
       if (sessions.size >= MAX_SESSIONS) return json(res, 429, { error: 'Navegadores ocupados. Tente novamente em instantes.' });
+      let browserSession;
       const id = await browserManager.create(async context => {
         await context.route('**/*', async route => {
+          if (await routeDemo(route, browserSession, token)) return;
           const url = route.request().url();
           if (url === 'about:blank' || url.startsWith('data:') && route.request().resourceType() === 'image') return route.continue();
           // The remote viewport is a still-image preview; media plays in the user's
@@ -228,6 +234,7 @@ http.createServer(async (req, res) => {
         const id = crypto.randomBytes(24).toString('hex');
         const session = { context, page, status: 'Pronto para abrir um site.', updated: Date.now(), lastAccess: Date.now(), cursor: null,
           image: null, cdp: null };
+        browserSession = session;
         registerTab(session, page);
         page.on('load', () => touch(session));
         context.on('page', popup => {
@@ -249,6 +256,10 @@ http.createServer(async (req, res) => {
     session.lastAccess = Date.now();
     if (req.method === 'DELETE' && parts.length === 2) { await closeSession(parts[1]); return json(res, 200, { closed: true }); }
     if (req.method === 'GET' && parts[2] === 'status') return json(res, 200, await sessionStatus(session));
+    if (req.method === 'GET' && parts[2] === 'stream') {
+      session.stream ||= new BrowserStream(session);
+      session.stream.add(res);return;
+    }
     if (req.method === 'GET' && parts[2] === 'snapshot') return json(res, 200, await snapshot(session));
     if (req.method === 'GET' && parts[2] === 'read') return json(res, 200,
       await readPage(session, new URL(req.url, 'http://worker').searchParams.has('visual')));
@@ -274,7 +285,16 @@ http.createServer(async (req, res) => {
     if (req.method !== 'POST') return json(res, 404, { error: 'Ação desconhecida.' });
     const data = await input(req);
     const action = parts[2];
-    if (action === 'open-tabs') {
+    if (action === 'demo-aave') {
+      try {
+        const result = await runDemo(session, data, token);
+        return json(res, 200, { ...await sessionStatus(session), result });
+      } catch (error) {
+        session.status = 'A demonstração parou nesta etapa. O progresso salvo foi preservado.';
+        touch(session);
+        throw error;
+      }
+    } else if (action === 'open-tabs') {
       const opened = await openTabs(session, data.tabs, safeUrl);
       touch(session);
       return json(res, 200, { ...await sessionStatus(session), opened });

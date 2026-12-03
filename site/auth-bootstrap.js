@@ -2,7 +2,7 @@ const pendingKey = 'alt-ia-pending-action';
 
 function loadChat() {
   const script = document.createElement('script');
-  script.src = '/app.js?v=113';
+  script.src = '/app.js?v=114';
   script.onload = () => {
     if (!window.altIaAuthenticated) return;
     let pending;
@@ -231,6 +231,11 @@ async function loadAccountHistory(namespace) {
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email.toLowerCase()));
     window.altIaStorageNamespace = Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
     window.altIaAuthenticated = true;
+    window.altIaDemoWallet = profile.demo_wallet || null;
+    if (/^0x[a-fA-F0-9]{40}$/.test(profile.demo_wallet?.address || '')) {
+      document.querySelector('#account-demo-address').textContent = `${profile.demo_wallet.address.slice(0, 8)}…${profile.demo_wallet.address.slice(-6)}`;
+      document.querySelector('#account-demo-wallet').hidden = false;
+    }
     sessionStorage.removeItem('alt-ia-auth-just-verified');
     await loadAccountHistory(window.altIaStorageNamespace);
     const name = typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : email.split('@')[0];

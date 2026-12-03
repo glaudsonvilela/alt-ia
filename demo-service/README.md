@@ -1,0 +1,77 @@
+# Wallets de treinamento da Alt-IA
+
+- `/api/me` provisiona uma wallet por conta autenticada. O serviço recebe somente
+  um identificador derivado no servidor; o cliente não escolhe o dono da wallet.
+- A wallet começa com 100.000 USDC e 0,1 ETH para taxas, exclusivamente no fork.
+  A criação leve da wallet ocorre no login; a preparação do estado roda em segundo plano.
+- Novas contas reutilizam apenas leituras públicas de um snapshot de mercado com
+  até 150 blocos de idade (aproximadamente 30 minutos). Cada wallet mantém seu
+  endereço, saldo alterado, operações e estado próprios. Contas já existentes
+  continuam no seu bloco original, sem migração ou reposição automática do saldo.
+- Aave V3 Ethereum é a primeira integração. Outras redes e protocolos ainda abrem
+  como sites normais e não recebem uma conexão automática a esta wallet.
+- Anvil roda em loopback, sem contas padrão, chain ID 31337. O RPC de origem é
+  usado somente para consultar o estado. Transações assinadas vão somente ao fork.
+- Chaves e checkpoints ficam criptografados em `/data`. O navegador e a IA recebem
+  somente endereço e metadados públicos. Os volumes precisam ser preservados.
+- O checkpoint inclui também as leituras do bloco de origem, fixadas por bloco.
+  Leituras já realizadas são restauradas do cache, inclusive sem acesso ao RPC.
+  Dados ainda não consultados continuam dependendo de um RPC com histórico.
+  O serviço salva após operações, a cada minuto e no encerramento normal. O cache
+  de leitura tem um checkpoint separado a cada 20 segundos, que não espera uma
+  execução longa terminar. Avançar blocos ainda pode precisar de leituras novas
+  dos contratos de histórico da Ethereum; não apresentar o fork como totalmente offline.
+- Toda assinatura verifica rede, remetente, contrato, seletor e beneficiário.
+  Não há assinatura arbitrária, exportação de chaves ou relay de transações públicas.
+- O agente opera os controles do dApp, confirma recibo e posição no painel. O modo
+  genérico do navegador continua sem autorização para operações financeiras reais.
+
+## Limite do modelo de mercado
+
+O estado de mercado e os preços partem do bloco de criação do fork. Blocos e juros
+avançam no ambiente simulado, mas não existe sincronização contínua dos preços,
+da liquidez e das taxas da rede pública nesta versão. Não apresentar o resultado
+como rendimento idêntico ao de uma posição real. O bloco de origem é retornado nos
+metadados da sessão.
+
+## Implantação
+
+A integração de wallets é ativada na API com `ALT_IA_DEMO_ENABLED=1` somente após
+validar leitura histórica e reabertura de uma posição depois de reiniciar o serviço.
+`ALT_IA_DEMO_SOURCE_RPC` permite configurar um endpoint com estado histórico.
+O padrão é o endpoint público `https://mainnet.gateway.tenderly.co`, validado com
+o bloco original da posição de teste. PublicNode rejeitou a leitura histórica e a
+conexão Alchemy existente do simulador permite somente Base.
+O [endpoint público da Tenderly](https://docs.tenderly.co/node-rpc/overview#public-endpoint-limits)
+tem limite de 1 GB de respostas por IP por dia. O cache reduz leituras repetidas;
+erros e respostas ausentes não são armazenados. `ALT_IA_DEMO_RPC_CUPS` limita o
+ritmo do fork (padrão 330, implantação pública validada com 1000). Conexões TLS são
+reutilizadas e leituras de storage adjacente usam lotes de oito posições.
+Não existe contratação ou cobrança de conta nesta integração.
+Não reiniciar a carteira nem trocar o bloco original para ocultar essa falha.
+
+Construir com `docker build -t alt-ia-demo:<versão> demo-service`. Executar somente
+na rede Docker interna da Alt-IA, sem portas publicadas, como UID 10101, com rootfs
+somente leitura, tmpfs em `/tmp`, volume persistente em `/data`, todas as capabilities
+removidas e `no-new-privileges`. Montar o token interno em
+`/run/secrets/browser-token` como somente leitura. Usar limite de memória e processos.
+O serviço escuta internamente na porta 8840 e aceita apenas chamadas autenticadas.
+Quando a primeira preparação ainda não terminou, abrir a Aave retorna a janela
+com a wallet conectada e informa que os dados estão sendo carregados em segundo plano.
+
+## Compatibilidade com Aave
+
+A versão pública consultada em 02/12/2026 compila o chain ID do fork como 1 e usa
+`/api/rpc-proxy/`, que rejeita redes privadas. Na página isolada de demonstração,
+o adaptador restaura a configuração de fork documentada pela Aave e direciona as
+consultas da rede 31337 ao serviço privado. Outras páginas não são modificadas.
+Se a interface mudar, validar novamente conexão, aprovação, depósito e saldo.
+
+## Transmissão da janela
+
+`browser-stream.js` transmite quadros do compositor de Chromium por MJPEG, sem
+esperar o polling de status. Há uma captura por sessão, compartilhada pelas janelas.
+Clientes lentos descartam quadros em vez de acumular atraso; a captura termina
+quando não há espectadores. A API autentica o stream e o proxy desativa buffering.
+Testes no servidor mediram 58–60 fps em animação contínua a 1280×720; a taxa efetiva
+depende da página, da carga, da conexão e do computador do usuário.

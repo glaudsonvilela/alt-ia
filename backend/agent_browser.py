@@ -14,6 +14,7 @@ from usage_meter import record as record_usage
 
 from research_agent import search_web
 from dapp_registry import direct_dapps, reached_dapp, DAPP_ROUTING
+from aave_demo import demo_request, demo_enabled
 
 WORKER = os.environ.get("ALT_IA_BROWSER_URL", "http://alt-ia-browser:8822")
 MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
@@ -26,17 +27,18 @@ def secret(api_key):
     return hashlib.sha256((api_key + ":alt-ia-browser-v1").encode()).hexdigest()
 
 
-def cookie_value(session_id, api_key):
-    signature = hmac.new(secret(api_key).encode(), session_id.encode(), hashlib.sha256).hexdigest()
+def cookie_value(session_id, api_key, account=None):
+    signed = session_id + (':' + account.strip().lower() if account else '')
+    signature = hmac.new(secret(api_key).encode(), signed.encode(), hashlib.sha256).hexdigest()
     return f"{session_id}.{signature}"
 
 
-def session_from_cookie(header, api_key):
+def session_from_cookie(header, api_key, account=None):
     match = re.search(r"(?:^|;\s*)alt_ia_agent=([a-f0-9]{48})\.([a-f0-9]{64})(?:;|$)", header or "")
     if not match:
         return None
     session_id = match.group(1)
-    expected = cookie_value(session_id, api_key).split(".")[1]
+    expected = cookie_value(session_id, api_key, account).split(".")[1]
     return session_id if hmac.compare_digest(match.group(2), expected) else None
 
 
@@ -63,6 +65,12 @@ def session_path(session_id, suffix=""):
     if not re.fullmatch(r"[a-f0-9]{48}", session_id or ""):
         raise ValueError("Sessão inválida.")
     return f"/sessions/{session_id}{suffix}"
+
+
+def open_browser_stream(session_id, api_key):
+    request=urllib.request.Request(WORKER+session_path(session_id,'/stream'),
+        headers={'X-Browser-Token':secret(api_key)})
+    return urllib.request.urlopen(request,timeout=20)
 
 
 def public_search_field(snapshot, element):
@@ -271,12 +279,35 @@ def opened_page_result(task, snapshot, steps):
     return None
 
 
-def run(task, session_id, api_key, context=None):
+def run(task, session_id, api_key, context=None, demo_owner=None):
     if not isinstance(task, str) or not 1 <= len(task.strip()) <= 1500:
         raise ValueError("Descreva o que o agente deve fazer.")
     context = safe_agent_context(context)
+    demo = demo_request(task, context['history']) if demo_enabled() else None
+    if demo:
+        if demo['action'] in ('invalid','unsupported'):
+            return {'reply':'🧪 Nesta primeira etapa, posso demonstrar depósitos de USDC na Aave V3. Sua carteira começa com 100.000 USDC de teste. Quanto você quer depositar?', 'mode':'agent'}
+        if not demo_owner: raise ValueError('Entre na sua conta para iniciar a demonstração.')
+        state = worker_call('POST', session_path(session_id, '/demo-aave'), api_key,
+                            {**demo,'owner':demo_owner}, timeout=360)
+        result = state['result']
+        reply = (f"✅ Depositei {result['amount']} {result['asset']} de teste na Aave V3. A operação foi confirmada na rede simulada e a posição está no painel."
+                 if result.get('completed') else
+                 '🧪 Abri a Aave V3 com sua wallet demo conectada. Estou preparando os dados do mercado em segundo plano; você pode acompanhar na janela. A carteira começa com 100.000 USDC de teste.'
+                 if result.get('ready') is False else
+                 '🧪 Sua wallet demo está conectada à Aave V3. Ela começa com 100.000 USDC de teste e preserva suas operações entre acessos. Quanto você quer depositar para acompanhar o passo a passo?')
+        return {'reply':reply, 'mode':'agent','url':state.get('url'),'demo':state.get('demo'),
+                'tabs':state.get('tabs',[]),'speech':reply}
     targets = direct_dapps(task)
     if targets:
+        demo_opened = False
+        demo_targets = [item for item in targets if item['name']=='Aave V3' or
+                        item['name']=='Aave' and not re.search(r'\baave\s+(?:v\s*4|pro)\b',task,re.I)]
+        if demo_enabled() and demo_owner and demo_targets:
+            demo_result = run('Abra a Aave V3',session_id,api_key,demo_owner=demo_owner)
+            demo_opened = True
+            targets = [item for item in targets if item not in demo_targets]
+            if not targets: return demo_result
         result = worker_call('POST', session_path(session_id, '/open-tabs'), api_key,
                              {'tabs': [{'label': item['name'], 'url': item['url']} for item in targets]}, timeout=30)
         outcomes = result.get('opened', [])
@@ -289,6 +320,8 @@ def run(task, session_id, api_key, context=None):
             reply += ' Você pode alternar pelas abas.'
         if failed:
             reply += ('\n\n' if reply else '') + 'Não consegui carregar o dApp de ' + ', '.join(failed) + ' agora. Você pode pedir para tentar novamente.'
+        if demo_opened:
+            reply += '\n\n🧪 A Aave V3 também está aberta, com sua wallet demo conectada.'
         return {'reply': reply, 'speech': reply, 'mode': 'agent', 'url': result.get('url'),
                 'steps': ['Abriu o dApp de ' + name for name in opened], 'tabs': result.get('tabs', [])}
     steps = []

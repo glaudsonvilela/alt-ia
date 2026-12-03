@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/style.css?v=4">
   <link rel="stylesheet" href="/shell.css?v=85">
   <link rel="stylesheet" href="/agent.css?v=29">
-  <script defer src="/auth-bootstrap.js?v=37"></script>
+  <script defer src="/auth-bootstrap.js?v=38"></script>
   <title>Alt-IA · Agente Altside</title>
 </head>
 <body class="is-loading">
@@ -60,6 +60,7 @@
           </div>
           <form class="account-role-form" id="account-role-form"><label for="account-role">Função na empresa</label><div><input id="account-role" name="role" type="text" maxlength="80" placeholder="Ex.: Consultor de investimentos" autocomplete="organization-title"><button type="submit">Salvar</button></div><small id="account-role-status" aria-live="polite"></small></form>
           <div class="account-usage"><span>Uso da Alt-IA</span><strong id="account-tokens">—</strong><small>tokens registrados</small><div class="account-usage-bar" aria-hidden="true"><span id="account-usage-prompt-bar"></span></div><div class="account-usage-split"><span>Entrada <b id="account-prompt-tokens">—</b></span><span>Saída <b id="account-completion-tokens">—</b></span></div><small id="account-usage-note">Contagem disponível a partir desta versão.</small></div>
+          <div class="account-usage" id="account-demo-wallet" hidden><span>🧪 Wallet de treinamento</span><strong>100.000 USDC iniciais</strong><small id="account-demo-address"></small><small>Aave V3 · saldo de teste · progresso salvo</small></div>
           <button class="account-logout" id="logout-link" type="button">Sair da conta</button>
         </section>
         <small id="history-status" hidden></small>

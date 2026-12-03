@@ -23,8 +23,9 @@ from news_agent import run as run_news_agent
 from wallet_lookup import WalletInputError, WalletUnavailable, parse_wallet_text, validate_request
 from wallet_agent import analyze_wallet
 from research_agent import search_web
-from agent_browser import cookie_value, session_from_cookie, session_path, worker_call, run as run_browser_agent
+from agent_browser import cookie_value, session_from_cookie, session_path, worker_call, open_browser_stream, run as run_browser_agent
 from dapp_registry import direct_dapps, dapp_task
+from aave_demo import demo_request, demo_enabled, account_owner, provision_wallet
 from lending_market import LendingMarketError, markets as lending_markets, market as lending_market, wallet as lending_wallet
 from access_auth import AuthError, AuthService, cookie_value as auth_cookie_value
 from history_store import HistoryStore
@@ -347,9 +348,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Origin") != "https://ai.bigbanana.io":
             return self.respond(403, {"error": "Origem não permitida."})
         if path == "/api/auth/logout":
+            agent_id = self.agent_session()
             if AUTH:
                 AUTH.logout(auth_cookie_value(self.headers.get("Cookie"), "alt_ia_session"))
-            agent_id = self.agent_session()
             if agent_id:
                 try:
                     worker_call("DELETE", session_path(agent_id), API_KEY, timeout=3)
@@ -391,7 +392,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.respond(404, {"error": "Não encontrado."})
 
     def agent_session(self):
-        return session_from_cookie(self.headers.get("Cookie"), API_KEY)
+        email = getattr(self,'authenticated_email',None)
+        if not email and AUTH:
+            profile = AUTH.profile_for(auth_cookie_value(self.headers.get('Cookie'),'alt_ia_session'))
+            email = (profile or {}).get('email')
+        return session_from_cookie(self.headers.get("Cookie"), API_KEY, email) if email else None
 
     def agent_origin_ok(self):
         return self.headers.get("Origin") == "https://ai.bigbanana.io"
@@ -415,11 +420,29 @@ class Handler(BaseHTTPRequestHandler):
         if not session_id:
             return self.respond(401, {"error": "Inicie o Modo Agente."})
         try:
+            if path == '/api/agent/stream':
+                upstream = open_browser_stream(session_id, API_KEY)
+                self.send_response(200)
+                self.send_header('Content-Type','multipart/x-mixed-replace; boundary=altiaframe')
+                self.send_header('Cache-Control','no-store, no-transform')
+                self.send_header('X-Accel-Buffering','no')
+                self.send_header('Connection','close')
+                self.end_headers()
+                self.connection.settimeout(15)
+                try:
+                    with upstream:
+                        while True:
+                            chunk=upstream.read1(65536)
+                            if not chunk: break
+                            self.wfile.write(chunk);self.wfile.flush()
+                except (OSError,ValueError): pass
+                self.close_connection=True
+                return
             if path == "/api/agent/state":
                 state = worker_call("GET", session_path(session_id, "/status"), API_KEY)
                 with agent_running_lock:
                     state["running"] = session_id in agent_running
-                cookie = f"alt_ia_agent={cookie_value(session_id, API_KEY)}; HttpOnly; Secure; SameSite=Strict; Path=/api/agent; Max-Age=720"
+                cookie = f"alt_ia_agent={cookie_value(session_id, API_KEY, self.authenticated_email)}; HttpOnly; Secure; SameSite=Strict; Path=/api/agent; Max-Age=720"
                 return self.respond(200, state, {"Set-Cookie": cookie})
             image = worker_call("GET", session_path(session_id, "/image"), API_KEY, image=True, timeout=12)
             self.send_response(200)
@@ -428,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(image)))
             self.end_headers()
             self.wfile.write(image)
-        except ValueError as error:
+        except (ValueError,OSError) as error:
             return self.respond(503, {"error": str(error)})
 
     def agent_post(self, path):
@@ -445,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError:
                         pass
                 session_id = worker_call("POST", "/sessions", API_KEY, {}, timeout=35)["id"]
-                cookie = f"alt_ia_agent={cookie_value(session_id, API_KEY)}; HttpOnly; Secure; SameSite=Strict; Path=/api/agent; Max-Age=720"
+                cookie = f"alt_ia_agent={cookie_value(session_id, API_KEY, self.authenticated_email)}; HttpOnly; Secure; SameSite=Strict; Path=/api/agent; Max-Age=720"
                 return self.respond(200, {"active": True}, {"Set-Cookie": cookie})
             session_id = self.agent_session()
             if not session_id:
@@ -460,7 +483,8 @@ class Handler(BaseHTTPRequestHandler):
                     if blocked_request(str(payload.get('task',''))):
                         return self.respond(200, {'reply':PRIVACY_REFUSAL})
                     payload = redact_tree(payload)
-                    return self.respond(200, run_browser_agent(payload.get("task"), session_id, API_KEY, payload.get("context")))
+                    demo_owner = account_owner(self.authenticated_email, API_KEY)
+                    return self.respond(200, run_browser_agent(payload.get("task"), session_id, API_KEY, payload.get("context"), demo_owner=demo_owner))
                 finally:
                     with agent_running_lock:
                         agent_running.discard(session_id)
@@ -585,7 +609,14 @@ class Handler(BaseHTTPRequestHandler):
             session = auth_cookie_value(self.headers.get("Cookie"), "alt_ia_session") if AUTH else None
             headers = ({"Set-Cookie": f"alt_ia_session={session}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200"}
                        if session else None)
-            return self.respond(200, self.authenticated_profile, headers)
+            if not demo_enabled():
+                return self.respond(200,self.authenticated_profile,headers)
+            try:
+                demo_wallet = provision_wallet(self.authenticated_email, API_KEY)
+            except (OSError, ValueError, KeyError):
+                # A demo outage must never prevent a legitimate login.
+                demo_wallet = {'status':'pending','simulated':True}
+            return self.respond(200, {**self.authenticated_profile, 'demo_wallet':demo_wallet}, headers)
         if parsed.path == "/api/account":
             if HISTORY is None:
                 return self.respond(503, {"error": "Conta indisponível."})
@@ -594,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
             if HISTORY is None:
                 return self.respond(503, {"error": "Histórico indisponível."})
             return self.respond(200, HISTORY.list_for(self.authenticated_email))
-        if parsed.path in ("/api/agent/state", "/api/agent/image"):
+        if parsed.path in ("/api/agent/state", "/api/agent/image", "/api/agent/stream"):
             return self.agent_get(parsed.path)
         if self.path == "/healthz":
             self.respond(200, {"status": "ok", "model": MODEL})
@@ -775,10 +806,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {'reply':PRIVACY_REFUSAL,'mode':'general'})
             if news_request:
                 return self.respond(200, summarize_news(run_news_agent('Resumo das notícias de hoje')))
+            if demo_enabled() and browser_available and not nerd_mode and simulation_request is None and wallet_request is None and demo_request(user_text, messages[:-1]):
+                return self.respond(200, {'agent_request': {'task':user_text}, 'mode':'agent'})
             # An explicit protocol opening does not need document retrieval or a model call.
             dapps = direct_dapps(user_text) if browser_available and not nerd_mode and simulation_request is None and wallet_request is None else []
             if dapps:
-                return self.respond(200, {'agent_request': {'task': dapp_task(dapps)}, 'mode': 'agent'})
+                return self.respond(200, {'agent_request': {'task': user_text}, 'mode': 'agent'})
             decision = web_offer_decision(knowledge_token, self.authenticated_email, SCENARIO_SECRET, messages)
             if decision and not decision['accepted']:
                 return self.respond(200, {'reply':'Tudo bem. Continuamos por aqui com o material da Altside.', 'mode':'general'})

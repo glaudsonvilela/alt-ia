@@ -1452,7 +1452,7 @@ async function stopAgentSession() {
   agentPipHasReply = false;
   if (agentPipWindow && !agentPipWindow.closed) agentPipWindow.close();
   applyNerdModeUI();
-  if (agentImage) agentImage.removeAttribute('src');
+  for (const image of [agentImage, agentDockImage, agentPipImage]) image?.removeAttribute('src');
   if (agentUrl) agentUrl.textContent = 'Sessão isolada · dados apagados ao encerrar';
   try { await agentRequest('session', {}, 'DELETE'); } catch { /* Idle expiration also closes the context. */ }
 }
@@ -1489,11 +1489,28 @@ agentTabs?.addEventListener('click', async event => {
     await refreshAgentWindow(true);
   }
 });
+function updateAgentStreams(playing = false) {
+  const surfaces = [[agentImage, ownsAgentWindow()], [agentDockImage, !agentDock.hidden], [agentPipImage, Boolean(agentPipWindow)]];
+  for (const [image, visible] of surfaces) {
+    if (!image) continue;
+    if (!agentStarted || playing || !visible || (document.hidden && image !== agentPipImage)) {
+      if (image.dataset.liveStream) { image.removeAttribute('src'); delete image.dataset.liveStream; }
+      continue;
+    }
+    if (!image.dataset.liveStream || !image.hasAttribute('src') || Date.now() - Number(image.dataset.liveStream) > 240000) {
+      image.dataset.liveStream = String(Date.now());
+      image.src = `/api/agent/stream?t=${Date.now()}`;
+      image.onerror = () => { image.removeAttribute('src'); delete image.dataset.liveStream; };
+    }
+  }
+}
+document.addEventListener('visibilitychange', () => updateAgentStreams(Boolean(agentCurrentVideo)));
 async function refreshAgentWindow(force = false) {
-  if (!agentStarted || agentRefreshing || (document.hidden && !agentPipWindow)) return;
   const playing = Boolean(agentCurrentVideo);
+  updateAgentStreams(playing);
+  if (!agentStarted || agentRefreshing || (document.hidden && !agentPipWindow)) return;
   const now = Date.now();
-  if (!force && now - agentLastStatePollAt < (playing ? 30000 : agentWasRunning ? 5000 : 20000)) return;
+  if (!force && now - agentLastStatePollAt < (playing ? 30000 : agentWasRunning ? 1000 : 15000)) return;
   agentLastStatePollAt = now;
   agentRefreshing = true;
   try {
@@ -1502,18 +1519,10 @@ async function refreshAgentWindow(force = false) {
     if (!response.ok) throw new Error(state.error || 'Sessão encerrada.');
     agentWasRunning = Boolean(state.running);
     renderAgentTabs(state.tabs, Boolean(state.running));
-    if (agentStatus && !playing) agentStatus.textContent = state.running ? 'Navegando e analisando…' : state.status || 'Pronto';
-    if (agentPipStatus && (state.running || !agentPipHasReply) && !agentDockBusy) agentPipStatus.textContent = state.running ? 'Navegando e analisando…' : state.status || 'Pronto';
+    if (agentStatus && !playing) agentStatus.textContent = state.demo?.active ? state.demo.stage : state.running ? state.status || 'Navegando…' : state.status || 'Pronto';
+    if (agentPipStatus && (state.running || !agentPipHasReply) && !agentDockBusy) agentPipStatus.textContent = state.demo?.active ? state.demo.stage : state.running ? state.status || 'Navegando…' : state.status || 'Pronto';
     if (state.running && !agentPipHasReply && state.title) agentDockSpeech.textContent = `Estou vendo “${state.title.slice(0, 90)}” e conferindo os detalhes. 🔎`;
-    if (agentUrl && !playing) agentUrl.textContent = state.url === 'about:blank' ? 'Sessão isolada · dados apagados ao encerrar' : state.url;
-    const shotKey = `${state.url}:${state.updated}`;
-    if (!playing && state.url && state.url !== 'about:blank' && (force || shotKey !== agentLastShotKey)) {
-      const imageUrl = `/api/agent/image?t=${Date.now()}`;
-      if (agentImage && ownsAgentWindow()) agentImage.src = imageUrl;
-      if (agentDockImage && !agentDock.hidden) agentDockImage.src = imageUrl;
-      if (agentPipImage) agentPipImage.src = imageUrl;
-      agentLastShotKey = shotKey;
-    }
+    if (agentUrl && !playing) agentUrl.textContent = state.demo?.active ? `🧪 Aave V3 · Wallet demo ${state.demo.address.slice(0, 6)}…${state.demo.address.slice(-4)} · progresso salvo` : state.url === 'about:blank' ? 'Sessão isolada · dados apagados ao encerrar' : state.url;
     if (agentCursor) {
       agentCursor.hidden = !state.cursor || state.url === 'about:blank';
       if (!agentCursor.hidden) { agentCursor.style.left = `${state.cursor.x / 11}%`; agentCursor.style.top = `${state.cursor.y / 7.2}%`; }
@@ -1521,7 +1530,7 @@ async function refreshAgentWindow(force = false) {
   } catch (error) { if (agentStatus) agentStatus.textContent = error.message; }
   finally { agentRefreshing = false; }
 }
-setInterval(() => { void refreshAgentWindow(); }, 2400);
+setInterval(() => { void refreshAgentWindow(); }, 1000);
 document.querySelector('#agent-close')?.addEventListener('click', async () => {
   const conversation = currentConversation();
   if (conversation) conversation.agentMode = false;

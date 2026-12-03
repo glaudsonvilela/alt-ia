@@ -2,6 +2,34 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentInput, remotePoint, wheelPixels } from './agent-input.js';
 
+test('interleaved hover and wheel jitter cannot create seconds of queued requests', async () => {
+  const sent = []; let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const input = new AgentInput(async (path, payload) => { sent.push([path, payload]); if (sent.length === 1) await gate; });
+  input.push('manual-move', { x: 100, y: 200 });
+  const done = input.flush();
+  for (let i = 0; i < 80; i++) {
+    input.push('manual-move', { x: 100 + i % 3, y: 200 });
+    input.push('scroll', { x: 100 + i % 3, y: 200, dx: 0, dy: 4 });
+  }
+  input.push('manual-click', { x: 100, y: 220 });
+  assert.equal(input.pending.length, 2);
+  release(); await done; input.clear();
+  assert.equal(sent.length, 3); assert.equal(sent[1][1].dy, 320);
+});
+
+test('one round trip carries mixed input while clicks and keystrokes keep order', async () => {
+  const batches = [];
+  const input = new AgentInput(() => assert.fail('single transport'), undefined, async actions => batches.push(actions));
+  input.push('manual-click', { x: 10, y: 10 });
+  input.push('type', { value: 'USDC' });
+  input.push('key', { key: 'Enter' });
+  input.push('scroll', { x: 100, y: 200, dx: 0, dy: 20 });
+  await input.flush(); input.clear();
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0].map(item => item.path), ['manual-click', 'type', 'key', 'scroll']);
+});
+
 test('slow network preserves every wheel delta while combining bursts', async () => {
   const sent = []; let release;
   const gate = new Promise(resolve => { release = resolve; });

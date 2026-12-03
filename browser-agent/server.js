@@ -8,6 +8,8 @@ import { chromium } from 'playwright-core';
 import { BrowserManager, bounded } from './browser-lifecycle.js';
 import { registerTab, selectTab, tabStates, openTabs } from './browser-tabs.js';
 import { demoStatus, routeDemo, runDemo } from './demo-aave.js';
+import { WebSocketServer } from 'ws';
+import { MANUAL_ACTIONS, manualInput, manualBatch } from './browser-input.js';
 import { BrowserStream } from './browser-stream.js';
 
 const token = readFileSync('/run/secrets/browser-token', 'utf8').trim();
@@ -204,7 +206,7 @@ function touch(session) {
 }
 setInterval(() => { for (const [id, session] of sessions) if (Date.now() - session.lastAccess > IDLE_MS) void closeSession(id); }, 30000).unref();
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   if (req.headers['x-browser-token'] !== token) return json(res, 403, { error: 'Acesso negado.' });
   const parts = new URL(req.url, 'http://worker').pathname.split('/').filter(Boolean);
   try {
@@ -254,6 +256,11 @@ http.createServer(async (req, res) => {
     const session = sessions.get(parts[1]);
     if (parts[0] !== 'sessions' || !session) return json(res, 404, { error: 'Sessão encerrada.' });
     session.lastAccess = Date.now();
+    if (req.method === 'POST' && parts[2] === 'manual-lock') {
+      const data = await input(req);
+      session.manualBlockedUntil = data.locked === true ? Date.now() + 370000 : 0;
+      return json(res, 200, { locked: Boolean(session.manualBlockedUntil) });
+    }
     if (req.method === 'DELETE' && parts.length === 2) { await closeSession(parts[1]); return json(res, 200, { closed: true }); }
     if (req.method === 'GET' && parts[2] === 'status') return json(res, 200, await sessionStatus(session));
     if (req.method === 'GET' && parts[2] === 'stream') {
@@ -340,35 +347,25 @@ http.createServer(async (req, res) => {
       const dy = Math.max(-600, Math.min(600, Number(data.dy) || 450));
       session.status = 'Rolando a página';
       await session.page.mouse.wheel(0, dy);
-    } else if (action === 'manual-click' || action === 'manual-move') {
-      const x = Number(data.x), y = Number(data.y);
-      if (![x, y].every(Number.isFinite) || x < 0 || x > 1280 || y < 0 || y > 720) throw Error('Clique inválido.');
-      if (action === 'manual-click') await session.page.mouse.click(x, y);
-      else await session.page.mouse.move(x, y);
-      session.status = 'Navegação manual';
-      session.cursor = { x, y };
-    } else if (action === 'type') {
-      const value = String(data.value || '');
-      if (value.length > 500) throw Error('Texto muito longo.');
-      await session.page.keyboard.insertText(value);
-      session.status = 'Texto digitado manualmente';
-    } else if (action === 'key') {
-      if (!['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'ControlOrMeta+A'].includes(data.key)) throw Error('Tecla inválida.');
-      await session.page.keyboard.press(data.key);
-      session.status = 'Navegação manual';
-    } else if (action === 'scroll') {
-      const dx = Number(data.dx ?? 0), dy = Number(data.dy ?? 0);
-      if (![dx, dy].every(Number.isFinite) || Math.abs(dx) > 20000 || Math.abs(dy) > 20000) throw Error('Rolagem inválida.');
-      if (data.x !== undefined || data.y !== undefined) {
-        const x = Number(data.x), y = Number(data.y);
-        if (![x, y].every(Number.isFinite) || x < 0 || x > 1280 || y < 0 || y > 720) throw Error('Posição inválida.');
-        await session.page.mouse.move(x, y);
-      }
-      if (dx || dy) await session.page.mouse.wheel(dx, dy);
-      session.status = 'Rolando a página';
+    } else if (action === 'input') {
+      await manualBatch(session, data.actions);
+    } else if (MANUAL_ACTIONS.has(action)) {
+      await manualInput(session, action, data);
     } else { return json(res, 404, { error: 'Ação desconhecida.' }); }
     touch(session);
     const brief = new URL(req.url, 'http://worker').searchParams.has('brief');
     return json(res, 200, brief ? await sessionStatus(session) : await snapshot(session));
   } catch (error) { return json(res, 400, { error: String(error.message || 'Falha no navegador').slice(0, 180) }); }
-}).listen(PORT, '0.0.0.0');
+});
+const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 12000 });
+server.on('upgrade', (req, socket, head) => {
+  const match = /^\/sessions\/([a-f0-9]{48})\/live$/.exec(req.url);
+  const session = match && sessions.get(match[1]);
+  if (req.headers['x-browser-token'] !== token || !session) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
+  }
+  session.stream ||= new BrowserStream(session);
+  if (session.stream.viewers >= 3) { socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n'); return; }
+  sockets.handleUpgrade(req, socket, head, ws => session.stream.addSocket(ws));
+});
+server.listen(PORT, '0.0.0.0');

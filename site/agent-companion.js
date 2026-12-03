@@ -1,3 +1,4 @@
+import { AgentLive } from './agent-live.js?v=2';
 const channel = new BroadcastChannel('alt-ia-agent-companion');
 const preview = document.querySelector('#preview');
 const videoFrame = document.querySelector('#video');
@@ -9,7 +10,7 @@ const taskInput = document.querySelector('#task');
 const send = form.querySelector('button');
 let pendingId = null;
 let showingVideo = false;
-let streamStartedAt = 0;
+const live = new AgentLive(message => { status.textContent = message; });
 let lastPollAt = 0;
 let wasRunning = false;
 let currentVideoKey = '';
@@ -32,7 +33,7 @@ function showVideo(value) {
   showingVideo = true;
   preview.hidden = true;
   preview.removeAttribute('src');
-  streamStartedAt = 0;
+  live.setSurfaces([]);
   placeholder.hidden = true;
   videoFrame.hidden = false;
   videoFrame.src = playlist
@@ -67,15 +68,8 @@ form.addEventListener('submit', (event) => {
   channel.postMessage({ type: 'task', id: pendingId, task });
 });
 
-preview.addEventListener('error', () => { preview.removeAttribute('src'); streamStartedAt = 0; });
 function syncStream() {
-  if (showingVideo || document.hidden) {
-    preview.removeAttribute('src'); streamStartedAt = 0; return;
-  }
-  if (!streamStartedAt || Date.now() - streamStartedAt > 240000) {
-    streamStartedAt = Date.now();
-    preview.src = `/api/agent/stream?t=${streamStartedAt}`;
-  }
+  live.setSurfaces(showingVideo || document.hidden ? [] : [preview]);
 }
 document.addEventListener('visibilitychange', syncStream);
 async function refresh(force = false) {

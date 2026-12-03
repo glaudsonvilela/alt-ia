@@ -1,9 +1,14 @@
+import { manualBatch } from './browser-input.js';
 // One compositor capture per session, shared by all visible surfaces. Slow
 // viewers drop frames instead of building a queue of increasingly stale images.
 export class BrowserStream {
   constructor(session) {
     this.session = session;
     this.clients = new Set();
+    this.sockets = new Map();
+    this.sequence = 0;
+    this.frameTime = 0;
+    this.inputTail = Promise.resolve();
     this.page = null;
     this.cdp = null;
     this.lastFrame = null;
@@ -11,23 +16,76 @@ export class BrowserStream {
     this.syncing = false;
     this.lastSentAt = 0;
   }
+  get viewers() { return this.clients.size + this.sockets.size; }
+  addSocket(ws) {
+    const viewer = { outstanding: new Map(), sent: 0, ackAt: Date.now() };
+    this.sockets.set(ws, viewer);
+    ws.on('error', () => {});
+    ws.on('close', () => { this.sockets.delete(ws); if (!this.viewers) void this.stop(); });
+    ws.on('message', (raw, binary) => {
+      try {
+        const message = !binary && JSON.parse(raw.toString());
+        if (message?.type === 'input' && Number.isInteger(message.id)) {
+          if (viewer.controlling) return ws.close(1008, 'Entrada ocupada.');
+          viewer.controlling = true;
+          const page = this.session.page;
+          const run = this.inputTail.then(async () => {
+            if (ws.readyState !== 1 || page !== this.session.page) throw Error('A página mudou. Tente novamente.');
+            if (this.session.manualBlockedUntil > Date.now()) throw Error('O agente ainda está navegando.');
+            await manualBatch(this.session, message.actions);
+            this.session.updated = Math.max(Date.now(), (this.session.updated || 0) + 1);
+            this.session.lastAccess = Date.now(); this.session.image = null;
+            // Control receipts contain no document text, titles or identities.
+            ws.send(JSON.stringify({ type: 'input-result', id: message.id, updated: this.session.updated }));
+          });
+          this.inputTail = run.catch(error => {
+            if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'input-result', id: message.id, error: error.message === 'O agente ainda está navegando.' ? error.message : 'Não consegui aplicar esse comando. Tente novamente.' }));
+          }).finally(() => { viewer.controlling = false; });
+          return;
+        }
+        if (message?.type !== 'ack' || !Number.isInteger(message.id) || !viewer.outstanding.has(message.id)) return;
+        for (const id of viewer.outstanding.keys()) if (id <= message.id) viewer.outstanding.delete(id);
+        viewer.ackAt = Date.now();
+        this.sendSocket(ws, viewer);
+      } catch { ws.close(1008, 'Mensagem inválida.'); }
+    });
+    this.sendSocket(ws, viewer);
+    this.startTimer();
+    void this.sync();
+  }
+  sendSocket(ws, viewer) {
+    // Credits are returned only after the actual viewer decodes/displays a
+    // frame. This bounds queues through Python, nginx and the public network.
+    if (!this.lastFrame || viewer.sent === this.sequence || viewer.outstanding.size >= 2 || ws.readyState !== 1 || ws.bufferedAmount > 128 * 1024) return;
+    const header = Buffer.alloc(12);
+    header.writeUInt32BE(this.sequence); header.writeDoubleBE(this.frameTime, 4);
+    viewer.sent = this.sequence;
+    viewer.outstanding.set(this.sequence, Date.now());
+    ws.send(Buffer.concat([header, this.lastFrame]), { binary: true, compress: false });
+  }
+  startTimer() {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      void this.sync();
+      if (this.lastFrame && Date.now() - this.lastSentAt > 10000) this.publish(this.lastFrame);
+      for (const [ws, viewer] of this.sockets) {
+        if (viewer.outstanding.size && Date.now() - viewer.ackAt > 20000) ws.terminate();
+      }
+    }, 200);
+    this.timer.unref?.();
+  }
   add(response) {
-    if (this.clients.size >= 3) throw Error('Há muitas visualizações desta sessão.');
+    if (this.viewers >= 3) throw Error('Há muitas visualizações desta sessão.');
     response.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=altiaframe',
       'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no', 'Connection': 'close' });
     response.flushHeaders?.();
     this.clients.add(response);
     response.on('close', () => {
       this.clients.delete(response);
-      if (!this.clients.size) void this.stop();
+      if (!this.viewers) void this.stop();
     });
     if (this.lastFrame) this.send(response, this.lastFrame);
-    if (!this.timer) this.timer = setInterval(() => {
-      void this.sync();
-      // Keep a static page's transport alive without forcing new screenshots.
-      if (this.lastFrame && Date.now() - this.lastSentAt > 10000) this.publish(this.lastFrame);
-    }, 200);
-    this.timer.unref?.();
+    this.startTimer();
     void this.sync();
   }
   send(response, frame) {
@@ -37,11 +95,14 @@ export class BrowserStream {
   publish(frame) {
     this.lastFrame = frame;
     this.lastSentAt = Date.now();
+    this.frameTime = this.lastSentAt;
+    ++this.sequence;
     for (const response of this.clients) this.send(response, frame);
+    for (const [ws, viewer] of this.sockets) this.sendSocket(ws, viewer);
   }
   async sync() {
     if (this.session.page.isClosed()) { await this.close(); return; }
-    if (this.syncing || !this.clients.size || this.page === this.session.page) return;
+    if (this.syncing || !this.viewers || this.page === this.session.page) return;
     this.syncing = true;
     const generation = ++this.generation;
     const old = this.cdp;
@@ -52,7 +113,7 @@ export class BrowserStream {
       const page = this.session.page;
       if (page.isClosed()) throw Error('Página encerrada.');
       const cdp = await this.session.context.newCDPSession(page);
-      if (generation !== this.generation || !this.clients.size) { await cdp.detach(); return; }
+      if (generation !== this.generation || !this.viewers) { await cdp.detach(); return; }
       this.cdp = cdp;
       this.page = page;
       await page.bringToFront();
@@ -66,6 +127,7 @@ export class BrowserStream {
     } catch {
       this.page = null;
       for (const response of this.clients) response.end();
+      for (const ws of this.sockets.keys()) ws.close(1011, 'Captura indisponível.');
     } finally { this.syncing = false; }
   }
   async stop() {
@@ -76,6 +138,8 @@ export class BrowserStream {
   }
   async close() {
     for (const response of this.clients) response.end();
+    for (const ws of this.sockets.keys()) ws.close(1000, 'Sessão encerrada.');
+    this.sockets.clear();
     this.clients.clear();await this.stop();
   }
 }

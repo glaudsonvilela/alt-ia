@@ -1,3 +1,4 @@
+import { AgentLive } from './agent-live.js';
 import { AgentInput, remotePoint, wheelPixels } from './agent-input.js';
 import { optionsTopic, optionsChoice, contextualOptionsOpen } from './options-intent.js';
 import { installOptionsWindow } from './options-lab.js';
@@ -1449,6 +1450,7 @@ async function stopAgentSession() {
   stopAgentMedia();
   updateAgentDockMedia(null);
   agentStarted = false;
+  updateAgentStreams();
   renderAgentTabs([]);
   agentLastShotKey = '';
   agentLastStatePollAt = 0;
@@ -1480,6 +1482,7 @@ function renderAgentTabs(tabs, busy = false) {
 agentTabs?.addEventListener('click', async event => {
   const button = event.target.closest('button[data-tab-id]');
   if (!button || button.disabled || button.getAttribute('aria-current') === 'true') return;
+  agentInput.clear();
   agentTabs.querySelectorAll('button').forEach(item => { item.disabled = true; });
   try {
     const state = await agentRequest('select-tab', { id: button.dataset.tabId });
@@ -1493,20 +1496,10 @@ agentTabs?.addEventListener('click', async event => {
     await refreshAgentWindow(true);
   }
 });
+const agentLive = new AgentLive(message => { if (agentStatus) agentStatus.textContent = message; });
 function updateAgentStreams(playing = false) {
   const surfaces = [[agentImage, ownsAgentWindow()], [agentDockImage, !agentDock.hidden], [agentPipImage, Boolean(agentPipWindow)]];
-  for (const [image, visible] of surfaces) {
-    if (!image) continue;
-    if (!agentStarted || playing || !visible || (document.hidden && image !== agentPipImage)) {
-      if (image.dataset.liveStream) { image.removeAttribute('src'); delete image.dataset.liveStream; }
-      continue;
-    }
-    if (!image.dataset.liveStream || !image.hasAttribute('src') || Date.now() - Number(image.dataset.liveStream) > 240000) {
-      image.dataset.liveStream = String(Date.now());
-      image.src = `/api/agent/stream?t=${Date.now()}`;
-      image.onerror = () => { image.removeAttribute('src'); delete image.dataset.liveStream; };
-    }
-  }
+  agentLive.setSurfaces(surfaces.filter(([image, visible]) => image && agentStarted && !playing && visible && (!document.hidden || image === agentPipImage)).map(([image]) => image));
 }
 document.addEventListener('visibilitychange', () => updateAgentStreams(Boolean(agentCurrentVideo)));
 async function refreshAgentWindow(force = false) {
@@ -1630,13 +1623,17 @@ const agentInput = new AgentInput(async (path, payload) => {
   // The response already contains state; frames arrive independently.
   renderAgentTabs(state.tabs, Boolean(state.running));
   if (agentUrl && state.url && !state.demo?.active) agentUrl.textContent = state.url;
-}, error => { if (agentStatus) agentStatus.textContent = error.message; });
+}, error => { if (agentStatus) agentStatus.textContent = error.message; }, async actions => {
+  if (!agentStarted) return;
+  await agentLive.input(actions);
+  if (actions.some(item => item.path === 'manual-click' || item.path === 'key')) void refreshAgentWindow(true);
+});
 function agentPoint(event) {
-  if (!agentImage?.hasAttribute('src')) return null;
+  if (!agentImage?.dataset.liveReady) return null;
   return remotePoint(agentImage.getBoundingClientRect(), event.clientX, event.clientY);
 }
 function acceptsAgentInput() {
-  return agentStarted && !agentScreen?.classList.contains('is-playing');
+  return agentStarted && Boolean(agentImage?.dataset.liveReady) && !agentScreen?.classList.contains('is-playing');
 }
 agentScreen?.addEventListener('click', event => {
   if (!acceptsAgentInput()) return;

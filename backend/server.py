@@ -24,6 +24,8 @@ from wallet_lookup import WalletInputError, WalletUnavailable, parse_wallet_text
 from wallet_agent import analyze_wallet
 from research_agent import search_web
 from agent_browser import cookie_value, session_from_cookie, session_path, worker_call, open_browser_stream, prepare_account_browser, run as run_browser_agent
+from agent_browser import WORKER as BROWSER_WORKER, secret as browser_secret
+from agent_live import open_live, relay_live
 from dapp_registry import direct_dapps, dapp_task
 from aave_demo import demo_request, demo_enabled, account_owner, provision_wallet, provision_wallet_background
 from lending_market import LendingMarketError, markets as lending_markets, market as lending_market, wallet as lending_wallet
@@ -421,6 +423,26 @@ class Handler(BaseHTTPRequestHandler):
         if not session_id:
             return self.respond(401, {"error": "Inicie o Modo Agente."})
         try:
+            if path == '/api/agent/live':
+                if not self.agent_origin_ok() or self.headers.get('Upgrade', '').lower() != 'websocket' or self.headers.get('Sec-WebSocket-Version') != '13':
+                    return self.respond(403, {'error': 'Conexão não permitida.'})
+                upstream, accept = open_live(BROWSER_WORKER, session_id, browser_secret(API_KEY), self.headers.get('Sec-WebSocket-Key'))
+                self.protocol_version = 'HTTP/1.1'
+                self.send_response(101)
+                self.send_header('Upgrade', 'websocket')
+                self.send_header('Connection', 'Upgrade')
+                self.send_header('Sec-WebSocket-Accept', accept)
+                self.end_headers()
+                self.wfile.flush()
+                token = auth_cookie_value(self.headers.get('Cookie'), 'alt_ia_session')
+                def still_authorized():
+                    return not AUTH or (AUTH.profile_for(token) or {}).get('email') == self.authenticated_email
+                try:
+                    relay_live(self.connection, upstream, still_authorized)
+                finally:
+                    upstream.close()
+                    self.close_connection = True
+                return
             if path == '/api/agent/stream':
                 upstream = open_browser_stream(session_id, API_KEY)
                 self.send_response(200)
@@ -492,11 +514,16 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(200, {'reply':PRIVACY_REFUSAL})
                     payload = redact_tree(payload)
                     demo_owner = account_owner(self.authenticated_email, API_KEY)
+                    worker_call('POST', session_path(session_id, '/manual-lock'), API_KEY, {'locked': True}, timeout=5)
                     return self.respond(200, run_browser_agent(payload.get("task"), session_id, API_KEY, payload.get("context"), demo_owner=demo_owner))
                 finally:
+                    try:
+                        worker_call('POST', session_path(session_id, '/manual-lock'), API_KEY, {'locked': False}, timeout=5)
+                    except (ValueError, OSError):
+                        pass
                     with agent_running_lock:
                         agent_running.discard(session_id)
-            actions = {"navigate", "manual-click", "manual-move", "type", "key", "scroll", "select-tab"}
+            actions = {"navigate", "manual-click", "manual-move", "type", "key", "scroll", "select-tab", "input"}
             action = path.removeprefix("/api/agent/")
             if action not in actions:
                 return self.respond(404, {"error": "Ação desconhecida."})
@@ -633,7 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             if HISTORY is None:
                 return self.respond(503, {"error": "Histórico indisponível."})
             return self.respond(200, HISTORY.list_for(self.authenticated_email))
-        if parsed.path in ("/api/agent/state", "/api/agent/image", "/api/agent/stream"):
+        if parsed.path in ("/api/agent/state", "/api/agent/image", "/api/agent/stream", "/api/agent/live"):
             return self.agent_get(parsed.path)
         if self.path == "/healthz":
             self.respond(200, {"status": "ok", "model": MODEL})

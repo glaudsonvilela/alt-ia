@@ -9,7 +9,7 @@ const taskInput = document.querySelector('#task');
 const send = form.querySelector('button');
 let pendingId = null;
 let showingVideo = false;
-let lastShotKey = '';
+let streamStartedAt = 0;
 let lastPollAt = 0;
 let wasRunning = false;
 let currentVideoKey = '';
@@ -31,6 +31,8 @@ function showVideo(value) {
   currentVideoKey = videoKey;
   showingVideo = true;
   preview.hidden = true;
+  preview.removeAttribute('src');
+  streamStartedAt = 0;
   placeholder.hidden = true;
   videoFrame.hidden = false;
   videoFrame.src = playlist
@@ -65,7 +67,19 @@ form.addEventListener('submit', (event) => {
   channel.postMessage({ type: 'task', id: pendingId, task });
 });
 
+preview.addEventListener('error', () => { preview.removeAttribute('src'); streamStartedAt = 0; });
+function syncStream() {
+  if (showingVideo || document.hidden) {
+    preview.removeAttribute('src'); streamStartedAt = 0; return;
+  }
+  if (!streamStartedAt || Date.now() - streamStartedAt > 240000) {
+    streamStartedAt = Date.now();
+    preview.src = `/api/agent/stream?t=${streamStartedAt}`;
+  }
+}
+document.addEventListener('visibilitychange', syncStream);
 async function refresh(force = false) {
+  syncStream();
   const now = Date.now();
   if (!force && now - lastPollAt < (showingVideo ? 30000 : wasRunning ? 5000 : 20000)) return;
   lastPollAt = now;
@@ -78,11 +92,6 @@ async function refresh(force = false) {
     if (!showingVideo && state.url && state.url !== 'about:blank') {
       preview.hidden = false;
       placeholder.hidden = true;
-      const shotKey = `${state.url}:${state.updated}`;
-      if (force || shotKey !== lastShotKey) {
-        preview.src = `/api/agent/image?t=${Date.now()}`;
-        lastShotKey = shotKey;
-      }
       preview.alt = state.title || 'Prévia do navegador do agente';
     }
   } catch { status.textContent = 'Sessão encerrada'; }

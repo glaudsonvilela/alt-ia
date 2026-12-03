@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configureForkChain, createDemoRunner, demoStatus, connectDemoWallet, waitForDemoMarket } from './demo-aave.js';
+import { configureForkChain, configureMarketCatalog, createDemoRunner, demoStatus, connectDemoWallet, waitForDemoMarket } from './demo-aave.js';
+
+test('catalog uses the public base chain without replacing the fork RPC or wallet state', () => {
+  const script = 'rpc.chainId=a.chainId;markets(n,{chainIds:[(0,C.tL)(a.chainId)],user:o,suppliesOrderBy:{tokenName:T.Asc}});';
+  const patched = configureMarketCatalog(script);
+  assert.ok(patched.startsWith('rpc.chainId=a.chainId;'));
+  assert.ok(patched.includes('(a.chainId===31337?1:a.chainId)'));
+  assert.ok(patched.includes('user:a.chainId===31337?void 0:o'));
+  assert.equal(configureMarketCatalog(patched), patched);
+  assert.equal(configureMarketCatalog('chainIds:[otherChain]'), 'chainIds:[otherChain]');
+});
 
 test('restores fork config without changing mainnet/base chain or other settings', () => {
   const script='P=Number("1")||Number(localStorage.getItem("forkBaseChainId")),N=Number("1")||Number((null==(s=n.g)||null==(s=s.window)?void 0:s.localStorage.getItem("forkNetworkId"))||3030);';

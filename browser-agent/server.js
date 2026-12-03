@@ -340,23 +340,31 @@ http.createServer(async (req, res) => {
       const dy = Math.max(-600, Math.min(600, Number(data.dy) || 450));
       session.status = 'Rolando a página';
       await session.page.mouse.wheel(0, dy);
-    } else if (action === 'manual-click') {
+    } else if (action === 'manual-click' || action === 'manual-move') {
       const x = Number(data.x), y = Number(data.y);
       if (![x, y].every(Number.isFinite) || x < 0 || x > 1280 || y < 0 || y > 720) throw Error('Clique inválido.');
-      await session.page.mouse.click(x, y);
-      session.status = 'Clique manual';
+      if (action === 'manual-click') await session.page.mouse.click(x, y);
+      else await session.page.mouse.move(x, y);
+      session.status = 'Navegação manual';
       session.cursor = { x, y };
     } else if (action === 'type') {
       const value = String(data.value || '');
       if (value.length > 500) throw Error('Texto muito longo.');
-      await session.page.keyboard.type(value, { delay: 7 });
+      await session.page.keyboard.insertText(value);
       session.status = 'Texto digitado manualmente';
     } else if (action === 'key') {
-      if (!['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'ControlOrMeta+A'].includes(data.key)) throw Error('Tecla inválida.');
+      if (!['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'ControlOrMeta+A'].includes(data.key)) throw Error('Tecla inválida.');
       await session.page.keyboard.press(data.key);
       session.status = 'Navegação manual';
     } else if (action === 'scroll') {
-      await session.page.mouse.wheel(0, Math.max(-800, Math.min(800, Number(data.dy) || 560)));
+      const dx = Number(data.dx ?? 0), dy = Number(data.dy ?? 0);
+      if (![dx, dy].every(Number.isFinite) || Math.abs(dx) > 20000 || Math.abs(dy) > 20000) throw Error('Rolagem inválida.');
+      if (data.x !== undefined || data.y !== undefined) {
+        const x = Number(data.x), y = Number(data.y);
+        if (![x, y].every(Number.isFinite) || x < 0 || x > 1280 || y < 0 || y > 720) throw Error('Posição inválida.');
+        await session.page.mouse.move(x, y);
+      }
+      if (dx || dy) await session.page.mouse.wheel(dx, dy);
       session.status = 'Rolando a página';
     } else { return json(res, 404, { error: 'Ação desconhecida.' }); }
     touch(session);

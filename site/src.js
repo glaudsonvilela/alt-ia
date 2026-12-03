@@ -1,3 +1,4 @@
+import { AgentInput, remotePoint, wheelPixels } from './agent-input.js';
 import { optionsTopic, optionsChoice, contextualOptionsOpen } from './options-intent.js';
 import { installOptionsWindow } from './options-lab.js';
 import { createSimulationCard } from './simulation-card.js';
@@ -1444,6 +1445,7 @@ agentGrid?.querySelectorAll('[data-agent-site]').forEach((button) => button.addE
   }
 }));
 async function stopAgentSession() {
+  agentInput.clear();
   stopAgentMedia();
   updateAgentDockMedia(null);
   agentStarted = false;
@@ -1525,10 +1527,10 @@ async function refreshAgentWindow(force = false) {
     if (agentPipStatus && (state.running || state.demo?.active || !agentPipHasReply) && !agentDockBusy) agentPipStatus.textContent = state.demo?.active ? state.demo.stage : state.running ? state.status || 'Navegando…' : state.status || 'Pronto';
     if (state.demo?.active && !agentDockBusy) agentDockSpeech.textContent = state.demo.stage;
     if (state.running && !agentPipHasReply && state.title) agentDockSpeech.textContent = `Estou vendo “${state.title.slice(0, 90)}” e conferindo os detalhes. 🔎`;
-    if (agentUrl && !playing) agentUrl.textContent = state.demo?.active ? `🧪 Aave V3 · Wallet demo ${state.demo.address.slice(0, 6)}…${state.demo.address.slice(-4)} · progresso salvo` : state.url === 'about:blank' ? 'Sessão isolada · dados apagados ao encerrar' : state.url;
+    if (agentUrl && !playing) agentUrl.textContent = state.demo?.active ? `Aave V3 · Wallet ${state.demo.address.slice(0, 6)}…${state.demo.address.slice(-4)} · progresso salvo` : state.url === 'about:blank' ? 'Sessão isolada · dados apagados ao encerrar' : state.url;
     if (agentCursor) {
-      agentCursor.hidden = !state.cursor || state.url === 'about:blank';
-      if (!agentCursor.hidden) { agentCursor.style.left = `${state.cursor.x / 11}%`; agentCursor.style.top = `${state.cursor.y / 7.2}%`; }
+      agentCursor.hidden = !state.running || !state.cursor || state.url === 'about:blank';
+      if (!agentCursor.hidden) { agentCursor.style.left = `${state.cursor.x / 12.8}%`; agentCursor.style.top = `${state.cursor.y / 7.2}%`; }
     }
   } catch (error) { if (agentStatus) agentStatus.textContent = error.message; }
   finally { agentRefreshing = false; }
@@ -1622,55 +1624,60 @@ function showAgentMedia(value) {
   if (agentUrl) agentUrl.textContent = video.url;
   if (agentPrivacy) agentPrivacy.textContent = 'Vídeo na janela. Se o navegador bloquear o som, toque no vídeo para ativar.';
 }
-let agentInputQueue = Promise.resolve();
-function queueAgentInput(path, payload) {
-  agentInputQueue = agentInputQueue.catch(() => {}).then(async () => {
-    await agentRequest(path, payload);
-    await refreshAgentWindow(true);
-  });
-  return agentInputQueue;
+const agentInput = new AgentInput(async (path, payload) => {
+  if (!agentStarted) return;
+  const state = await agentRequest(path, payload);
+  // The response already contains state; frames arrive independently.
+  renderAgentTabs(state.tabs, Boolean(state.running));
+  if (agentUrl && state.url && !state.demo?.active) agentUrl.textContent = state.url;
+}, error => { if (agentStatus) agentStatus.textContent = error.message; });
+function agentPoint(event) {
+  if (!agentImage?.hasAttribute('src')) return null;
+  return remotePoint(agentImage.getBoundingClientRect(), event.clientX, event.clientY);
 }
-agentScreen?.addEventListener('click', async (event) => {
-  if (agentScreen.classList.contains('is-playing')) return;
-  agentScreen.focus();
-  if (!agentImage?.hasAttribute('src')) return;
-  const rect = agentImage.getBoundingClientRect();
-  const scale = Math.min(rect.width / 1280, rect.height / 720);
-  const x = (event.clientX - rect.left - (rect.width - 1280 * scale) / 2) / scale;
-  const y = (event.clientY - rect.top - (rect.height - 720 * scale) / 2) / scale;
-  try { await queueAgentInput('manual-click', { x, y }); }
-  catch (error) { if (agentStatus) agentStatus.textContent = error.message; }
+function acceptsAgentInput() {
+  return agentStarted && !agentScreen?.classList.contains('is-playing');
+}
+agentScreen?.addEventListener('click', event => {
+  if (!acceptsAgentInput()) return;
+  agentScreen.focus({ preventScroll: true });
+  const point = agentPoint(event);
+  if (point) agentInput.push('manual-click', point);
 });
-agentScreen?.addEventListener('keydown', async (event) => {
-  if (agentScreen.classList.contains('is-playing')) return;
-  if (!agentStarted || event.isComposing) return;
-  const special = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
+let agentHoverAt = 0;
+agentScreen?.addEventListener('pointermove', event => {
+  if (!acceptsAgentInput() || Date.now() - agentHoverAt < 50) return;
+  const point = agentPoint(event);
+  if (point) { agentHoverAt = Date.now(); agentInput.push('manual-move', point); }
+});
+agentScreen?.addEventListener('keydown', event => {
+  if (!acceptsAgentInput() || event.isComposing) return;
+  const special = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'];
   const key = event.ctrlKey || event.metaKey ? event.key.toLowerCase() === 'a' ? 'ControlOrMeta+A' : null
     : special.includes(event.key) ? event.key : null;
   if (!key && (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey)) return;
   event.preventDefault();
-  try {
-    if (key) await queueAgentInput('key', { key });
-    else await queueAgentInput('type', { value: event.key });
-  } catch (error) { if (agentStatus) agentStatus.textContent = error.message; }
+  agentInput.push(key ? 'key' : 'type', key ? { key } : { value: event.key });
 });
-agentScreen?.addEventListener('paste', async (event) => {
+agentScreen?.addEventListener('paste', event => {
   const value = event.clipboardData?.getData('text/plain')?.slice(0, 500);
-  if (!agentStarted || !value) return;
+  if (!acceptsAgentInput() || !value) return;
   event.preventDefault();
-  try { await queueAgentInput('type', { value }); }
-  catch (error) { if (agentStatus) agentStatus.textContent = error.message; }
+  agentInput.push('type', { value });
 });
-let agentWheelPending = false;
-agentScreen?.addEventListener('wheel', async (event) => {
-  if (!agentStarted) return;
+agentScreen?.addEventListener('wheel', event => {
+  if (!acceptsAgentInput()) return;
   event.preventDefault();
-  if (agentWheelPending) return;
-  agentWheelPending = true;
-  try { await queueAgentInput('scroll', { dy: event.deltaY }); }
-  catch (error) { if (agentStatus) agentStatus.textContent = error.message; }
-  finally { agentWheelPending = false; }
+  const point = agentPoint(event);
+  const delta = wheelPixels(event);
+  if (point && (delta.dx || delta.dy)) agentInput.push('scroll', { ...point, ...delta });
 }, { passive: false });
+const agentExpand = document.querySelector('#agent-expand');
+agentExpand?.addEventListener('click', () => {
+  const expanded = agentWindow.classList.toggle('is-expanded');
+  agentExpand.setAttribute('aria-pressed', String(expanded));
+  agentExpand.setAttribute('aria-label', expanded ? 'Reduzir janela' : 'Ampliar janela');
+});
 
 modePlus?.addEventListener('click', () => {
   const show = modeMenu?.hidden;

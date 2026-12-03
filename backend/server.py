@@ -496,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     with agent_running_lock:
                         agent_running.discard(session_id)
-            actions = {"navigate", "manual-click", "type", "key", "scroll", "select-tab"}
+            actions = {"navigate", "manual-click", "manual-move", "type", "key", "scroll", "select-tab"}
             action = path.removeprefix("/api/agent/")
             if action not in actions:
                 return self.respond(404, {"error": "Ação desconhecida."})

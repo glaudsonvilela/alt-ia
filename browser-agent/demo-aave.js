@@ -18,6 +18,16 @@ export function configureForkChain(script) {
   return script.slice(0, start) + script.slice(start + prefix.length);
 }
 
+export function configureMarketCatalog(script) {
+  // The current Aave SDK catalog knows public chains, not local forks. Query
+  // Ethereum for public asset metadata/rates; wallet balances, positions and
+  // transactions continue to use the isolated RPC on chain 31337. Do not ask
+  // the public indexer for this training wallet's (nonexistent) user state.
+  return script.replace(
+    /chainIds:\[\(0,([\w$]+)\.([\w$]+)\)\(([\w$]+)\.chainId\)\],user:([\w$]+),suppliesOrderBy:/g,
+    (_, module, fn, market, user) => `chainIds:[(0,${module}.${fn})(${market}.chainId===31337?1:${market}.chainId)],user:${market}.chainId===31337?void 0:${user},suppliesOrderBy:`);
+}
+
 export async function demoCall(path, body, token) {
   const response = await fetch(`http://alt-ia-demo:8840${path}`, { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Browser-Token': token },
@@ -61,16 +71,12 @@ function installWallet({ address, chainId, rpcUrl }) {
     send(method, params) { return this.request(typeof method === 'string' ? { method, params } : method); },
   };
   Object.defineProperty(window, 'ethereum', { value: provider, configurable: false });
-  const info = { uuid: '117d164b-718e-4ef7-9e6c-99de8db06bea', name: 'Alt-IA Demo', rdns: 'io.bigbanana.altia.demo',
+  const info = { uuid: '117d164b-718e-4ef7-9e6c-99de8db06bea', name: 'Alt-IA', rdns: 'io.bigbanana.altia.demo',
     icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="%23bd94d3" d="M8 1h16l7 7v16l-7 7H8l-7-7V8z"/><circle cx="12" cy="14" r="4" fill="white"/><circle cx="22" cy="14" r="4" fill="white"/></svg>' };
   const announce = () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({ info, provider }) }));
   window.addEventListener('eip6963:requestProvider', announce);
   announce();
   window.addEventListener('DOMContentLoaded', () => {
-    const banner = document.createElement('div');
-    banner.textContent = 'ALT-IA · SIMULAÇÃO AAVE V3 · Wallet e saldo de teste';
-    banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:7px 12px;text-align:center;background:#292330;color:#ead7f7;font:600 12px Arial;border-bottom:1px solid #bd94d3;pointer-events:none';
-    document.body.append(banner);
     window.dispatchEvent(new Event('ethereum#initialized'));
   });
 }
@@ -91,7 +97,7 @@ export async function routeDemo(route, session, token) {
       const fetchScript = (async () => {
         const response = await route.fetch({ maxRedirects: 0, timeout: 25000 });
         if (response.status() !== 200) throw Error('A interface da Aave não carregou.');
-        const body = configureForkChain(await response.text());
+        const body = configureMarketCatalog(configureForkChain(await response.text()));
         const headers = { ...response.headers() };delete headers['content-encoding'];delete headers['content-length'];
         return { status: 200, headers, body };
       })();
@@ -157,7 +163,7 @@ export function createDemoRunner(perform) {
     demo.action = action;
     demo.failed = false;
     if (action === 'open') demo.ready = false;
-    setDemoStage(session, 'Abrindo a Aave V3 · preparando sua wallet demo…');
+    setDemoStage(session, 'Abrindo a Aave V3 · preparando sua wallet…');
     const pending = Promise.resolve().then(() => perform(session, request, token)).then(result => {
       demo.ready = Boolean(result.ready || result.completed);
       return result;
@@ -182,11 +188,11 @@ export async function connectDemoWallet(page, stage) {
   const connect = page.getByRole('button', { name: /^connect wallet$/i });
   await connected.or(connect).first().waitFor({ state: 'visible', timeout: 20000 });
   if (await connected.isVisible()) return;
-  await stage('Conectando automaticamente a wallet de demonstração…');
+  await stage('Conectando sua wallet…');
   await connect.click({ timeout: 5000 }).catch(async error => {
     if (!await connected.isVisible()) throw error;
   });
-  const walletOption = page.getByText('Alt-IA Demo', { exact: true });
+  const walletOption = page.getByText('Alt-IA', { exact: true });
   // The wallet picker is rendered asynchronously. An immediate isVisible()
   // can miss it and leave the browser waiting for a connection nobody starts.
   await connected.or(walletOption).first().waitFor({ state: 'visible', timeout: 20000 });
@@ -218,7 +224,7 @@ async function prepareDemo(session, request, token) {
     setDemoStage(session, label);
     if (pause) await sleep(pause);
   };
-  await stage('Preparando sua wallet demo e a Aave V3…');
+  await stage('Preparando sua wallet e a Aave V3…');
   // /wallet returns identity immediately and warms the fork independently.
   // /session is required only for the transaction baseline when depositing.
   const metadata = await demoCall(action === 'open' ? '/wallet' : '/session', { owner }, token);
@@ -228,14 +234,14 @@ async function prepareDemo(session, request, token) {
     session.creatingTabs = true;
     try { page = await session.context.newPage(); } finally { session.creatingTabs = false; }
     session.demo.page = page;
-    const tab = registerTab(session, page, 'Aave V3 · Demo'); tab.label = 'Aave V3 · Demo';
+    const tab = registerTab(session, page, 'Aave V3'); tab.label = 'Aave V3';
     selectTab(session, tab.id);
     await page.exposeBinding('altIaDemoRpc', async ({ frame, page: caller }, payload) => {
       if (caller !== page || new URL(frame.url()).origin !== 'https://app.aave.com') throw Error('Wallet disponível apenas no dApp de demonstração.');
       return demoCall('/rpc', { owner, request: payload }, token);
     });
     await page.addInitScript(installWallet, { address: metadata.address, chainId: metadata.chain_id, rpcUrl: DEMO_RPC });
-    await stage('Abrindo a Aave V3 com sua wallet de teste…');
+    await stage('Abrindo a Aave V3 com sua wallet…');
     await page.goto(DAPP, { waitUntil: 'domcontentloaded', timeout: 30000 });
   } else selectTab(session, registerTab(session, page).id);
   await page.bringToFront();
@@ -257,7 +263,7 @@ async function prepareDemo(session, request, token) {
       // A saved position must finish loading before reporting the wallet ready.
       await page.locator('[data-cy^="dashboardSuppliedListItem_USDC_"]').waitFor({ state:'visible',timeout:30000 });
     }
-    await stage('Wallet de teste conectada · pronta para aprender');
+    await stage('Wallet conectada · pronta para usar');
     return { ...metadata, opened: true, ready:true, completed: false };
   }
   await row.waitFor({ state: 'visible', timeout: 150000 });

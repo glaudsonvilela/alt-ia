@@ -62,13 +62,13 @@
 .agent-session-open .workspace-header{grid-column:1/-1;grid-row:1}
 .agent-session-open .conversation{grid-column:1;grid-row:2;min-width:0}
 .agent-session-open .agent-window{position:relative;grid-column:2;grid-row:2;align-self:start;top:auto;right:auto;width:auto;max-height:calc(100dvh - 96px);margin:14px 16px 14px 0;box-shadow:0 10px 28px #0005}
-.agent-window-head{display:grid;grid-template-columns:34px 1fr 24px;gap:10px;align-items:center}
+.agent-window-head{display:grid;grid-template-columns:34px 1fr 24px 24px;gap:10px;align-items:center}
 .agent-window-face{width:34px;height:34px;--face-size:28px}
 .agent-window-head strong,.agent-window-head small{display:block}
 .agent-window-head strong{color:#f5f1f5;font-size:12px}
 .agent-window-head small{max-width:340px;margin-top:2px;overflow:hidden;color:#aaa5ae;font-size:10px;text-overflow:ellipsis;white-space:nowrap}
 .agent-window-head button{border:0;background:none;color:#b7b0b8;font-size:24px;cursor:pointer}
-.agent-screen{position:relative;margin-top:11px;aspect-ratio:1280/720;overflow:hidden;border:1px solid #ffffff1e;border-radius:9px;background:#15151b;cursor:crosshair;outline:none}
+.agent-screen{position:relative;margin-top:11px;aspect-ratio:1280/720;overflow:hidden;border:1px solid #ffffff1e;border-radius:9px;background:#15151b;cursor:default;outline:none}
 .agent-screen:focus-visible{border-color:#dfa184;box-shadow:0 0 0 2px #dfa18433}
 .agent-screen img{display:block;width:100%;height:100%;object-fit:contain;pointer-events:none}
 .agent-screen img:not([src]){display:none}
@@ -126,3 +126,8 @@
 @media(max-width:899px),(pointer:coarse){#agent-toggle{display:none!important}.agent-window,.agent-dock{display:none!important}}
 @media(prefers-reduced-motion:reduce){.agent-mode .welcome-character::after{transition:none}.agent-mode .welcome-character .pupil::after,.agent-menu-face::before,.agent-menu-face::after,.agent-window-face::before,.agent-window-face::after,.agent-face-eye::after,.agent-mode .agent-smoke,.agent-mode .welcome-wordmark span.is-burnt,.agent-mode .welcome-wordmark span.is-burnt::before,.agent-mode .welcome-wordmark span.is-burnt::after{animation:none}}
 @media(prefers-reduced-motion:reduce){.agent-loading-face,.agent-loading-shadow,.agent-loading-hurdle-lane{animation:none}.agent-loading-hurdle-lane{transform:translateX(-42%)}}
+
+.agent-window.is-expanded{position:fixed;z-index:60;inset:18px;margin:0;width:auto;max-height:none;display:flex;flex-direction:column}
+.agent-window.is-expanded .agent-screen{flex:1;min-height:0;aspect-ratio:auto}
+.agent-window-head button:focus-visible{outline:2px solid #bd94d3;border-radius:5px}
+.agent-screen{overscroll-behavior:contain}

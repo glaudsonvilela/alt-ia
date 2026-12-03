@@ -33,7 +33,7 @@ export class BrowserManager {
           if (!this.browser) this.browser = await this.launch();
           const creation = (async () => {
             context = await this.browser.newContext({ viewport: { width: 1280, height: 720 },
-              deviceScaleFactor: 1, acceptDownloads: false, serviceWorkers: 'block', permissions: [] });
+              deviceScaleFactor: 1, colorScheme: 'dark', acceptDownloads: false, serviceWorkers: 'block', permissions: [] });
             if (expired) { await context.close().catch(() => {}); throw Error('creation_expired'); }
             await setup(context);
             const page = await context.newPage();

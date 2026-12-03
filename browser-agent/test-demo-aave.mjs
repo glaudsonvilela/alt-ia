@@ -4,15 +4,23 @@ import { configureForkChain, configureMarketCatalog, configureDataRefresh, creat
 
 test('conversion refreshes actual active queries without replacing the document', async () => {
   const script='return new Q({defaultOptions:{queries:{refetchOnWindowFocus:!1}}})';
-  const patched=configureDataRefresh(script);const window={};let reads=0;
+  const patched=configureDataRefresh(script);const window={addEventListener(){},dispatchEvent(){}};let reads=0;
   class Q { invalidateQueries(options) {
-    assert.equal(options.type,'active');assert.equal(options.predicate({queryKey:['pool',31337,true]}),true);
-    assert.equal(options.predicate({queryKey:['pool',1,false]}),false);reads++;
-  } }
+    assert.equal(options.type,'active');assert.equal(options.predicate({queryKey:['pool',31337,true,'poolTokens']}),true);
+    assert.equal(options.predicate({queryKey:['pool',31337,true,'poolReservesIncentiveDataHumanized']}),false);
+    assert.equal(options.predicate({queryKey:['pool',1,false,'poolTokens']}),false);reads++;return Promise.resolve();
+  } getQueryCache(){return {findAll:()=>[]};} }
   const client=new Function('Q','window',patched)(Q,window);
   assert.ok(client instanceof Q);await window.altIaRefreshAave();assert.equal(reads,1);
   assert.equal(configureDataRefresh(patched),patched);
   assert.equal(configureDataRefresh('unrelated code'),'unrelated code');
+});
+
+test('a wallet picker closing after connection does not fail the operation', async () => {
+  let connected=false;
+  const account={isVisible:async()=>connected,waitFor:async()=>assert.equal(connected,true),or:()=>({first:()=>({waitFor:async()=>{}})})};
+  const option={isVisible:async()=>true,click:async()=>{connected=true;throw Object.assign(Error('picker closed'),{name:'TimeoutError'});}};
+  await connectDemoWallet({locator:()=>({filter:()=>account}),getByRole:()=>({click:async()=>{}}),getByText:()=>option},async()=>{});
 });
 
 test('catalog uses the public base chain without replacing the fork RPC or wallet state', () => {

@@ -147,20 +147,35 @@ o adaptador restaura a configuração de fork documentada pela Aave e direciona 
 consultas da rede 31337 ao serviço privado. Outras páginas não são modificadas.
 Se a interface mudar, validar novamente conexão, aprovação, depósito e saldo.
 
-As conversões atualizam as consultas ativas da rede 31337 pelo QueryClient da
-própria Aave. O retorno dos detalhes de uma reserva ao painel usa o link Dashboard,
+As conversões e confirmações atualizam os saldos, posições e autorizações ativos
+da rede 31337 pelo QueryClient da própria Aave. O catálogo de reservas atualiza em
+segundo plano, sem bloquear a posição. Confirmações durante uma leitura anterior
+solicitam uma nova leitura; valores anteriores à transação não contam como dados
+atualizados. Isso também vale para os botões nativos de operação da Aave. A wallet
+notifica a confirmação apenas após receber um recibo real de sucesso do fork.
+O retorno dos detalhes de uma reserva ao painel usa o link Dashboard,
 preservando o documento, a conexão e o cache. Falhas da primeira leitura têm uma
 tentativa adicional de atualização dos dados, sem um ciclo de recargas da página.
 O adaptador encontra a construção do QueryClient no arquivo `_app` dessa versão;
 se ela mudar, a atualização falha de forma limitada, sem repetir a transação.
 Os textos pertencentes ao React não devem ser substituídos por `textContent`:
 as mensagens complementares usam CSS, mantendo os nós que a Aave vai atualizar.
+Depois de confirmar, o agente traz o depósito/empréstimo para a área visível.
+Se a atualização falhar, a resposta mantém a operação confirmada e informa que
+o painel está pendente, sem repetir a transação ou alegar falha da operação.
 
 Validação em 03/12/2026: depósito de 0,1 LINK com conversão de 0,884953 USDC e
 empréstimo de 1 LINK em wallet de teste, confirmados no fork. Oito ciclos entre
 detalhes e painel não recarregaram o documento nem produziram erros JavaScript;
 o heap após coleta ficou entre 61 e 65 MB. Esses números medem o navegador no
 servidor, não a latência da conexão do usuário.
+
+Validação adicional em 03/12/2026, com transmissão da janela ativa: depósito manual
+de 0,0001 cbBTC (conversão automática) alterou a posição de 0,0011 para 0,0012;
+empréstimo pelo botão nativo de 1 USDT alterou a dívida de 15 para 16 USDT. O painel
+exibiu os novos valores em 3,16 s e 2,94 s após a resposta de envio da transação,
+respectivamente, sem recarregar o documento ou erros JavaScript. Após as operações,
+os comandos de rolagem no servidor tiveram mediana de 18 ms e percentil 95 de 33 ms.
 
 ## Transmissão da janela
 

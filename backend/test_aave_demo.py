@@ -60,6 +60,18 @@ class DemoRoutingTest(unittest.TestCase):
         for text in ('abra a Aave','abre a Aave V3 pra mim','conecte a wallet demo na Aave'):
             self.assertEqual(demo_request(text),{'action':'open'})
 
+    def test_confirmed_operation_with_late_panel_is_not_reported_as_failed(self):
+        import agent_browser as agent
+        completed={'completed':True,'action':'borrow','amount':'1','asset':'USDT','view_pending':True}
+        with patch.object(agent, 'demo_enabled', return_value=True), \
+             patch.object(agent, 'active_aave_window', return_value=True), \
+             patch.object(agent, 'worker_call', return_value={'result':completed}) as worker:
+            result=agent.run('pegue emprestado 1 USDT na Aave','a'*48,'key',demo_owner='b'*64)
+        self.assertIn('operação está confirmada',result['reply'])
+        self.assertIn('painel ainda está atualizando',result['reply'])
+        self.assertNotIn('posição está atualizada',result['reply'])
+        self.assertEqual(worker.call_count,1)
+
     def test_usdc_deposit_and_limits(self):
         self.assertEqual(demo_request('deposite 1000 USDC na Aave'),{'action':'supply','amount':'1000','asset':'USDC'})
         self.assertEqual(demo_request('abra uma posição de 100000 USDC na Aave')['action'],'supply')

@@ -1,6 +1,7 @@
 import { registerTab, selectTab } from './browser-tabs.js';
 import { installDepositAssistant, depositResultMessage } from './demo-deposit.js';
 import { bounded } from './browser-lifecycle.js';
+import { installAaveRefresh } from './demo-refresh.js';
 
 const DEMO_RPC = 'https://alt-ia-demo.invalid/rpc';
 const DAPP = 'https://app.aave.com/?marketName=fork_proto_mainnet_v3';
@@ -34,9 +35,9 @@ export function configureDataRefresh(script) {
   // Use Aave's own query client to refresh fork balances after an external
   // conversion. Reloading the document discards the UI and its warmed queries.
   // This narrowly matched patch is served only to this session's Aave page.
-  if (script.includes('window.altIaRefreshAave=')) return script;
+  if (/window\.altIaRefreshAave\s*=/.test(script)) return script;
   return script.replace(/new ([\w$]+)\(\{defaultOptions:\{queries:\{refetchOnWindowFocus:!1\}\}\}\)/,
-    (_, Client) => `(function(){var client=new ${Client}({defaultOptions:{queries:{refetchOnWindowFocus:!1}}});window.altIaRefreshAave=function(){return client.invalidateQueries({type:"active",predicate:function(query){return query.queryKey.includes(31337)}})};return client})()`);
+    (_, Client) => `(function(){var client=new ${Client}({defaultOptions:{queries:{refetchOnWindowFocus:!1}}});(${installAaveRefresh.toString()})(client);return client})()`);
 }
 
 export async function demoCall(path, body, token) {
@@ -77,7 +78,20 @@ function installWallet({ address, chainId, rpcUrl }) {
       if (method === 'wallet_watchAsset') return true;
       const response = await window.altIaDemoRpc({ jsonrpc: '2.0', id: Date.now(), method, params });
       if (response.error) throw Object.assign(Error(response.error.message), { code: response.error.code });
-      if (method === 'eth_sendTransaction') window.dispatchEvent(new Event('altia:balance-changed'));
+      if (method === 'eth_sendTransaction') {
+        // Aave's normal receipt polling can lag behind instant fork mining.
+        // Notify the UI only after an actual successful receipt, never optimistically.
+        void (async () => {
+          for (let attempt=0;attempt<10;attempt++) {
+            const receipt=await window.altIaDemoRpc({jsonrpc:'2.0',id:Date.now(),method:'eth_getTransactionReceipt',params:[response.result]});
+            if (receipt.result) {
+              if (receipt.result.status==='0x1') window.dispatchEvent(new Event('altia:transaction-confirmed'));
+              return;
+            }
+            await new Promise(resolve=>setTimeout(resolve,300));
+          }
+        })().catch(()=>{});
+      }
       return response.result;
     },
     sendAsync(payload, callback) { this.request(payload).then(result => callback(null, { ...payload, result }), callback); },
@@ -259,16 +273,17 @@ export async function connectDemoWallet(page, stage) {
   // The wallet picker is rendered asynchronously. An immediate isVisible()
   // can miss it and leave the browser waiting for a connection nobody starts.
   await connected.or(walletOption).first().waitFor({ state: 'visible', timeout: 20000 });
-  if (await walletOption.isVisible()) await walletOption.click({ timeout: 5000 });
+  if (await walletOption.isVisible()) await walletOption.click({ timeout: 5000 }).catch(async error => {
+    // The injected wallet may connect and close the picker while Playwright is
+    // waiting for its animation. That successful connection is not a failure.
+    if (!await connected.isVisible()) throw error;
+  });
   await connected.waitFor({ state: 'visible', timeout: 20000 });
 }
 
-export async function refreshDemoData(page) {
+export async function refreshDemoData(page, market = false) {
   await page.waitForFunction(() => typeof window.altIaRefreshAave === 'function', null, { timeout: 10000 });
-  await bounded(page.evaluate(async () => {
-    await window.altIaRefreshAave();
-    window.dispatchEvent(new Event('altia:balance-changed'));
-  }), 30000, 'aave_data_refresh_timeout');
+  await bounded(page.evaluate(market => window.altIaRefreshAave(market), market), 15000, 'aave_data_refresh_timeout');
 }
 
 export async function waitForDemoMarket(page, row, stage) {
@@ -280,7 +295,7 @@ export async function waitForDemoMarket(page, row, stage) {
     } catch (error) {
       if (error.name !== 'TimeoutError' || attempt === 1 || page.isClosed()) throw error;
       await stage('Wallet conectada · concluindo a primeira carga do mercado…');
-      await refreshDemoData(page);
+      await refreshDemoData(page, true);
     }
   }
 }
@@ -413,13 +428,22 @@ async function prepareDemo(session, request, token) {
   if (!tx || metadata.transactions.some(item => item.hash === tx.hash)) throw Error('Ainda não foi possível confirmar uma nova operação no fork.');
   const receipt = await demoCall('/rpc', { owner, request: { jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [tx.hash] } }, token);
   if (receipt.result?.status !== '0x1') throw Error('A operação não foi confirmada no fork.');
-  await stage('4/4 · Operação confirmada', 600);
-  // Escape uses the normal modal control; the dashboard then reads the actual fork position.
-  await modal.locator('[data-cy="closeButton"]').click({ timeout: 10000 });
-  if (['supply','borrow'].includes(action)) {
-    const positionAsset=asset==='ETH'?'WETH':asset;
-    await page.locator(action === 'borrow' ? `[data-cy="dashboardBorrowedListItem_${positionAsset}"]` : `[data-cy^="dashboardSuppliedListItem_${positionAsset}_"]`).waitFor({ state: 'visible', timeout: 30000 });
+  await stage('4/4 · Operação confirmada · atualizando sua posição');
+  let view_pending = false;
+  try {
+    await modal.locator('[data-cy="closeButton"]').click({ timeout: 10000 });
+    await refreshDemoData(page);
+    if (['supply','borrow'].includes(action)) {
+      const positionAsset=asset==='ETH'?'WETH':asset;
+      const position = page.locator(action === 'borrow' ? `[data-cy="dashboardBorrowedListItem_${positionAsset}"]` : `[data-cy^="dashboardSuppliedListItem_${positionAsset}_"]`);
+      await position.waitFor({ state: 'visible', timeout: 15000 });
+      await position.scrollIntoViewIfNeeded();
+    }
+  } catch {
+    // A confirmed on-chain operation must never become a generic failure just
+    // because the view is late: that would invite a duplicate transaction.
+    view_pending = true;
   }
-  await stage('Posição aberta · Aave V3 em modo de demonstração');
-  return { ...after, opened: true, completed: true, action, asset, amount: String(amount), hash: tx.hash, conversion };
+  await stage(view_pending ? 'Operação confirmada · o painel ainda está atualizando' : 'Posição atualizada · Aave V3');
+  return { ...after, opened: true, completed: true, action, asset, amount: String(amount), hash: tx.hash, conversion, view_pending };
 }

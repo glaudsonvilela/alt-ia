@@ -357,7 +357,7 @@ def run(task, session_id, api_key, context=None, demo_owner=None):
         }
         reply = (blocked.get(result.get('reason'),'Não foi possível liberar essa operação na Aave V3.')
                  if result.get('blocked') else
-                 f"✅ {dict(borrow='Peguei emprestado',supply='Depositei',repay='Paguei',withdraw='Retirei').get(result.get('action'),'Depositei')} {result['amount']} {result['asset']} na Aave V3. A operação foi confirmada no fork e a posição está no painel."
+                 f"✅ {dict(borrow='Peguei emprestado',supply='Depositei',repay='Paguei',withdraw='Retirei').get(result.get('action'),'Depositei')} {result['amount']} {result['asset']} na Aave V3. " + ('A operação está confirmada; o painel ainda está atualizando. Não é necessário repetir o pedido.' if result.get('view_pending') else 'A operação foi confirmada e a posição está atualizada no painel.')
                  if result.get('completed') else
                  '🧪 A operação demo já está em andamento. Você pode acompanhar o passo a passo na janela da Aave.'
                  if result.get('pending_action') in ('supply','borrow','repay','withdraw') else

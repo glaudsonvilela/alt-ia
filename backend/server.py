@@ -23,9 +23,9 @@ from news_agent import run as run_news_agent
 from wallet_lookup import WalletInputError, WalletUnavailable, parse_wallet_text, validate_request
 from wallet_agent import analyze_wallet
 from research_agent import search_web
-from agent_browser import cookie_value, session_from_cookie, session_path, worker_call, open_browser_stream, run as run_browser_agent
+from agent_browser import cookie_value, session_from_cookie, session_path, worker_call, open_browser_stream, prepare_account_browser, run as run_browser_agent
 from dapp_registry import direct_dapps, dapp_task
-from aave_demo import demo_request, demo_enabled, account_owner, provision_wallet
+from aave_demo import demo_request, demo_enabled, account_owner, provision_wallet, provision_wallet_background
 from lending_market import LendingMarketError, markets as lending_markets, market as lending_market, wallet as lending_wallet
 from access_auth import AuthError, AuthService, cookie_value as auth_cookie_value
 from history_store import HistoryStore
@@ -382,6 +382,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/auth/verify":
                 challenge = auth_cookie_value(self.headers.get("Cookie"), "alt_ia_challenge")
                 session, email = AUTH.complete(challenge, payload.get("code"))
+                provision_wallet_background(email, API_KEY)
                 session_cookie = f"alt_ia_session={session}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200"
                 # The challenge is consumed server-side. Send the session alone so
                 # intermediaries cannot combine it with the challenge deletion.
@@ -459,6 +460,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {"error": "Origem não permitida."})
         try:
             payload = self.agent_payload()
+            if path == "/api/agent/prepare":
+                if not demo_enabled():
+                    return self.respond(200, {"active": False})
+                session_id, prepared = prepare_account_browser(
+                    self.agent_session(), API_KEY, account_owner(self.authenticated_email, API_KEY))
+                cookie = f"alt_ia_agent={cookie_value(session_id, API_KEY, self.authenticated_email)}; HttpOnly; Secure; SameSite=Strict; Path=/api/agent; Max-Age=720"
+                return self.respond(200, {"active": True, "prepared": prepared}, {"Set-Cookie": cookie})
             if path == "/api/agent/start":
                 prior = self.agent_session()
                 if prior:

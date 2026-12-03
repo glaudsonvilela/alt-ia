@@ -2,7 +2,7 @@ const pendingKey = 'alt-ia-pending-action';
 
 function loadChat() {
   const script = document.createElement('script');
-  script.src = '/app.js?v=114';
+  script.src = '/app.js?v=116';
   script.onload = () => {
     if (!window.altIaAuthenticated) return;
     let pending;
@@ -232,6 +232,13 @@ async function loadAccountHistory(namespace) {
     window.altIaStorageNamespace = Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
     window.altIaAuthenticated = true;
     window.altIaDemoWallet = profile.demo_wallet || null;
+    if (profile.demo_wallet && matchMedia('(min-width: 900px) and (pointer: fine)').matches) {
+      // Prepare off-screen; chat and login never wait for the dApp to load.
+      window.altIaAgentPreparation = fetch('/api/agent/prepare', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: '{}',
+      }).then((response) => response.ok).catch(() => false);
+    }
     if (/^0x[a-fA-F0-9]{40}$/.test(profile.demo_wallet?.address || '')) {
       document.querySelector('#account-demo-address').textContent = `${profile.demo_wallet.address.slice(0, 8)}…${profile.demo_wallet.address.slice(-6)}`;
       document.querySelector('#account-demo-wallet').hidden = false;

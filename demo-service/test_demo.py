@@ -3,10 +3,42 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 import server as s
-from fork_source import ForkSource
+from fork_source import ForkSource, RpcPool, RpcRateLimited
 
 
 class DemoSafetyTest(unittest.TestCase):
+    def test_public_rate_limit_has_bounded_backoff(self):
+        pool=RpcPool('https://example.com');result={'result':'0x1'}
+        with patch.object(pool,'_request_once',side_effect=[RpcRateLimited(),result]) as request,patch('fork_source.time.sleep') as sleep:
+            self.assertEqual(pool._request({'method':'eth_blockNumber'}),result)
+            self.assertEqual(request.call_count,2);sleep.assert_called_once_with(.3)
+        with patch.object(pool,'_request_once',side_effect=RpcRateLimited()) as request,patch('fork_source.time.sleep'):
+            with self.assertRaises(RpcRateLimited):pool._request({})
+            self.assertEqual(request.call_count,3)
+
+    def test_prefetch_pins_public_reads_and_reuses_normalized_storage(self):
+        address=s.USDC;slot='0x'+'0'*63+'9';seen=[]
+        fetch=unittest.mock.Mock(return_value={'accessList':[{'address':address.upper().replace('0X','0x'),'storageKeys':[slot]}]})
+        def batch(requests):
+            seen.extend(requests)
+            return {i:'0x1234' for i,_ in enumerate(requests)}
+        source=ForkSource(123,fetch,batch=batch)
+        call={'to':s.UI_POOL,'data':'0x1234'}
+        source.prefetch_calls([call])
+        fetch.assert_called_once_with('eth_createAccessList',[call,'0x7b'])
+        self.assertTrue(all(params[-1]=='0x7b' for _,params in seen))
+        fetch.side_effect=OSError('offline')
+        self.assertEqual(source.request('eth_getStorageAt',[address,'0x09','latest']),'0x1234')
+        self.assertEqual(source.request('eth_getCode',[address,'latest']),'0x1234')
+        self.assertNotIn('eth_call',{method for method,_ in seen})
+
+    def test_optional_prefetch_failure_keeps_on_demand_reads(self):
+        fetch=unittest.mock.Mock(side_effect=[ValueError('unsupported'),'0x1234'])
+        source=ForkSource(123,fetch,batch=unittest.mock.Mock())
+        source.prefetch_calls([{'to':s.UI_POOL,'data':'0x1234'}])
+        self.assertEqual(source.snapshot(),{})
+        self.assertEqual(source.request('eth_getCode',[s.USDC,'latest']),'0x1234')
+
     def test_checkpoint_reuses_pinned_reads_without_upstream(self):
         fetch=unittest.mock.Mock(return_value='0x1234')
         source=ForkSource(123,fetch)

@@ -29,6 +29,10 @@ POOL = '0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2'
 GATEWAY = '0xd01607c3c5ecaba394d8be377a08590149325722'
 WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2'
 USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
+POOL_PROVIDER = '0x2f39d218133afab8f2b819b1066c7e434ad94e9e'
+UI_POOL = '0x2dad8162a989cd99d673de4425bb2298db1e1aa2'
+UI_INCENTIVES = '0xe3dff4052f0bf6134acb73beaE8fe2317d71f047'.lower()
+WALLET_BALANCES = '0xc7be5307ba715ce89b152f3df0658295b3dba8e2'
 TOKEN_FILE = os.environ.get('ALT_IA_DEMO_TOKEN_FILE', '/run/secrets/browser-token')
 RPC_URL = os.environ.get('ALT_IA_DEMO_SOURCE_RPC', 'https://mainnet.gateway.tenderly.co')
 RPC_CUPS = str(max(50, min(1000, int(os.environ.get('ALT_IA_DEMO_RPC_CUPS', '330')))))
@@ -146,9 +150,9 @@ class Fork:
         # New accounts can share immutable public market reads from a recent
         # block. Wallet keys, funded balances and modified state are never shared.
         market_path=STATE_DIR/'market.rpc.enc'
-        if not stored and market_path.exists():
+        if market_path.exists():
             market=json.loads(self.cipher.decrypt(market_path.read_bytes()))
-            if 0<=self.block-market['fork_block']<=150:
+            if (not stored and 0<=self.block-market['fork_block']<=150) or self.block==market['fork_block']:
                 self.block=market['fork_block'];cached.update(market['cache'])
         read_path=self.path.with_suffix('.rpc.enc')
         if read_path.exists():
@@ -268,6 +272,18 @@ warm_pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='demo-warm')
 warming=set(); warm_lock=threading.Lock()
 
 
+def dashboard_calls(address):
+    provider=POOL_PROVIDER[2:].zfill(64);user=address[2:].lower().zfill(64)
+    return [{'to':target,'data':selector(signature)+arguments} for target,signature,arguments in (
+        (UI_POOL,'getReservesData(address)',provider),
+        (UI_POOL,'getUserReservesData(address,address)',provider+user),
+        (UI_POOL,'getEModes(address)',provider),
+        (WALLET_BALANCES,'getUserWalletBalances(address,address)',provider+user),
+        (UI_INCENTIVES,'getReservesIncentivesData(address)',provider),
+        (UI_INCENTIVES,'getUserReservesIncentivesData(address,address)',provider+user),
+    )]
+
+
 def get_fork(owner,token):
     validate_owner(owner)
     with manager_lock:
@@ -288,8 +304,12 @@ def warm_wallet(owner,token):
     def prepare():
         try:
             fork=get_fork(owner,token)
-            fork.request('eth_call',[{'to':'0x2dAd8162A989cd99D673dE4425Bb2298Db1E1aA2',
-                'data':selector('getReservesData(address)')+'2f39d218133afab8f2b819b1066c7e434ad94e9e'.zfill(64)},'latest'])
+            calls=dashboard_calls(fork.wallet.address)
+            fork.source.prefetch_calls(calls)
+            # Materialize the actual funded/modified wallet state locally.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(lambda call:fork.request('eth_call',[call,'latest']),calls))
+            fork.checkpoint_reads()
         except Exception: pass  # Opening the dApp retries with a visible status.
         finally:
             with warm_lock: warming.discard(owner)

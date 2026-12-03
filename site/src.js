@@ -1403,6 +1403,8 @@ async function startAgentSession() {
   agentStartPromise = (async () => {
     try {
       if (agentStatus) agentStatus.textContent = 'Iniciando navegador temporário…';
+      // Reuse the cookie from login preparation even if the first click is immediate.
+      await window.altIaAgentPreparation;
       await agentRequest('start');
       agentStarted = true;
       applyNerdModeUI();
@@ -1517,10 +1519,11 @@ async function refreshAgentWindow(force = false) {
     const response = await fetch('/api/agent/state', { cache: 'no-store' });
     const state = await response.json();
     if (!response.ok) throw new Error(state.error || 'Sessão encerrada.');
-    agentWasRunning = Boolean(state.running);
+    agentWasRunning = Boolean(state.running || state.demo?.loading);
     renderAgentTabs(state.tabs, Boolean(state.running));
     if (agentStatus && !playing) agentStatus.textContent = state.demo?.active ? state.demo.stage : state.running ? state.status || 'Navegando…' : state.status || 'Pronto';
-    if (agentPipStatus && (state.running || !agentPipHasReply) && !agentDockBusy) agentPipStatus.textContent = state.demo?.active ? state.demo.stage : state.running ? state.status || 'Navegando…' : state.status || 'Pronto';
+    if (agentPipStatus && (state.running || state.demo?.active || !agentPipHasReply) && !agentDockBusy) agentPipStatus.textContent = state.demo?.active ? state.demo.stage : state.running ? state.status || 'Navegando…' : state.status || 'Pronto';
+    if (state.demo?.active && !agentDockBusy) agentDockSpeech.textContent = state.demo.stage;
     if (state.running && !agentPipHasReply && state.title) agentDockSpeech.textContent = `Estou vendo “${state.title.slice(0, 90)}” e conferindo os detalhes. 🔎`;
     if (agentUrl && !playing) agentUrl.textContent = state.demo?.active ? `🧪 Aave V3 · Wallet demo ${state.demo.address.slice(0, 6)}…${state.demo.address.slice(-4)} · progresso salvo` : state.url === 'about:blank' ? 'Sessão isolada · dados apagados ao encerrar' : state.url;
     if (agentCursor) {

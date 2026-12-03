@@ -67,6 +67,34 @@ def session_path(session_id, suffix=""):
     return f"/sessions/{session_id}{suffix}"
 
 
+def prepare_account_browser(prior, api_key, owner):
+    """Prepare a connected demo without replacing an existing browsing task."""
+    session_id, state = prior, None
+    if session_id:
+        try:
+            state = worker_call('GET', session_path(session_id, '/status'), api_key)
+        except ValueError:
+            session_id = None
+    created = session_id is None
+    if created:
+        session_id = worker_call('POST', '/sessions', api_key, {}, timeout=35)['id']
+    elif not ((state.get('demo') or {}).get('failed') and (state.get('demo') or {}).get('active')) and (
+            state.get('demo') or state.get('url') not in ('', 'about:blank', None)):
+        # Refreshing the chat must not select another tab or interrupt an operation.
+        return session_id, bool(state.get('demo'))
+    try:
+        worker_call('POST', session_path(session_id, '/demo-aave'), api_key,
+                    {'owner': owner, 'action': 'open'})
+    except (ValueError, OSError):
+        if created:
+            try:
+                worker_call('DELETE', session_path(session_id), api_key, timeout=3)
+            except (ValueError, OSError):
+                pass
+        raise
+    return session_id, True
+
+
 def open_browser_stream(session_id, api_key):
     request=urllib.request.Request(WORKER+session_path(session_id,'/stream'),
         headers={'X-Browser-Token':secret(api_key)})
@@ -293,6 +321,10 @@ def run(task, session_id, api_key, context=None, demo_owner=None):
         result = state['result']
         reply = (f"✅ Depositei {result['amount']} {result['asset']} de teste na Aave V3. A operação foi confirmada na rede simulada e a posição está no painel."
                  if result.get('completed') else
+                 '🧪 A operação demo já está em andamento. Você pode acompanhar o passo a passo na janela da Aave.'
+                 if result.get('pending_action') == 'supply' else
+                 '🧪 Abrindo a Aave V3 e conectando sua wallet demo. Você pode acompanhar na janela enquanto ela carrega.'
+                 if result.get('starting') else
                  '🧪 Abri a Aave V3 com sua wallet demo conectada. Estou preparando os dados do mercado em segundo plano; você pode acompanhar na janela. A carteira começa com 100.000 USDC de teste.'
                  if result.get('ready') is False else
                  '🧪 Sua wallet demo está conectada à Aave V3. Ela começa com 100.000 USDC de teste e preserva suas operações entre acessos. Quanto você quer depositar para acompanhar o passo a passo?')
@@ -321,7 +353,7 @@ def run(task, session_id, api_key, context=None, demo_owner=None):
         if failed:
             reply += ('\n\n' if reply else '') + 'Não consegui carregar o dApp de ' + ', '.join(failed) + ' agora. Você pode pedir para tentar novamente.'
         if demo_opened:
-            reply += '\n\n🧪 A Aave V3 também está aberta, com sua wallet demo conectada.'
+            reply += '\n\n' + demo_result['reply']
         return {'reply': reply, 'speech': reply, 'mode': 'agent', 'url': result.get('url'),
                 'steps': ['Abriu o dApp de ' + name for name in opened], 'tabs': result.get('tabs', [])}
     steps = []

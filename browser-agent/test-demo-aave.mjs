@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configureForkChain } from './demo-aave.js';
+import { configureForkChain, createDemoRunner, demoStatus, connectDemoWallet, waitForDemoMarket } from './demo-aave.js';
 
 test('restores fork config without changing mainnet/base chain or other settings', () => {
   const script='P=Number("1")||Number(localStorage.getItem("forkBaseChainId")),N=Number("1")||Number((null==(s=n.g)||null==(s=s.window)?void 0:s.localStorage.getItem("forkNetworkId"))||3030);';
@@ -10,4 +10,95 @@ test('restores fork config without changing mainnet/base chain or other settings
   assert.equal(script.length-changed.length,13);
   assert.equal(configureForkChain(changed),changed);
   assert.equal(configureForkChain('otherCode(1)'), 'otherCode(1)');
+});
+
+const owner = 'a'.repeat(64);
+const deferred = () => { let resolve, reject; const promise = new Promise((a,b) => { resolve=a; reject=b; }); return { promise, resolve, reject }; };
+
+test('waits for the asynchronous wallet picker before connecting automatically', async () => {
+  const picker = deferred(); let visible = false, connected = false;
+  const walletOption = { isVisible: async () => visible, click: async () => { connected = true; } };
+  const button = { click: async () => { setImmediate(() => { visible = true; picker.resolve(); }); } };
+  const account = { isVisible: async () => connected, waitFor: async () => { assert.equal(connected, true); },
+    or: other => ({ first: () => ({ waitFor: async () => { if (other === walletOption) await picker.promise; } }) }) };
+  await connectDemoWallet({ locator: () => ({ filter: () => account }), getByRole: () => button,
+    getByText: () => walletOption }, async () => {});
+  assert.equal(connected, true);
+});
+
+test('a cold market recovers its dApp reads without creating a different wallet', async () => {
+  let reads = 0, reloads = 0;
+  const timeout = Object.assign(Error('cold snapshot'), { name:'TimeoutError' });
+  const row = { waitFor: async () => { if (++reads === 1) throw timeout; } };
+  const connected = { isVisible: async () => true,
+    or: () => ({ first: () => ({ waitFor: async () => {} }) }) };
+  await waitForDemoMarket({ isClosed: () => false, reload: async () => { reloads++; },
+    locator: () => ({ filter: () => connected }), getByRole: () => ({}),
+    getByText: () => ({ waitFor: async () => {} }) }, row, async () => {});
+  assert.equal(reads, 2);
+  assert.equal(reloads, 1);
+});
+
+test('opening responds before the slow dApp and coalesces repeat requests', async () => {
+  const gate = deferred(); let calls = 0;
+  const run = createDemoRunner(async () => { calls++; return gate.promise; });
+  const session = {};
+  const first = await run(session, {owner, action:'open'}, 'token');
+  assert.equal(first.starting, true);
+  assert.equal(first.completed, false);
+  assert.equal(demoStatus(session).loading, true);
+  await run(session, {owner, action:'open'}, 'token');
+  assert.equal(calls, 1);
+  gate.resolve({ready:true});
+  await session.demo.pending;
+  assert.equal(demoStatus(session).ready, true);
+  assert.equal(demoStatus(session).loading, false);
+});
+
+test('an early deposit waits for opening and never duplicates a queued deposit', async () => {
+  const opened=deferred(), receipt=deferred(), depositStarted=deferred();
+  const actions=[];
+  const run=createDemoRunner(async (session, request) => {
+    actions.push(request.action);
+    if (request.action==='open') return opened.promise;
+    depositStarted.resolve(); return receipt.promise;
+  });
+  const session={};
+  await run(session,{owner,action:'open'},'token');
+  const deposit=run(session,{owner,action:'supply',amount:'10'},'token');
+  await assert.rejects(run(session,{owner,action:'supply',amount:'10'},'token'),/já está em andamento/);
+  assert.deepEqual(actions,['open']);
+  opened.resolve({ready:true});
+  await depositStarted.promise;
+  assert.deepEqual(actions,['open','supply']);
+  const result=await run(session,{owner,action:'open'},'token');
+  assert.equal(result.pending_action,'supply');
+  assert.equal(result.completed,false);
+  await assert.rejects(run(session,{owner,action:'supply',amount:'10'},'token'),/já está em andamento/);
+  receipt.resolve({completed:true,hash:'verified-demo-receipt'});
+  assert.equal((await deposit).hash,'verified-demo-receipt');
+});
+
+test('a background failure is visible, releases the task and allows retry', async () => {
+  const gate=deferred(); let calls=0;
+  const run=createDemoRunner(() => ++calls===1 ? gate.promise : Promise.resolve({ready:true}));
+  const session={};
+  await run(session,{owner,action:'open'},'token');
+  const pending=session.demo.pending;
+  gate.reject(Error('upstream timeout'));
+  await assert.rejects(pending,/upstream timeout/);
+  assert.equal(demoStatus(session).failed,true);
+  assert.equal(demoStatus(session).loading,false);
+  assert.match(session.demo.stage,/progresso está salvo/);
+  await run(session,{owner,action:'open'},'token');
+  await session.demo.pending;
+  assert.equal(demoStatus(session).failed,false);
+  assert.equal(demoStatus(session).ready,true);
+});
+
+test('another account cannot reuse an opening task or wallet', async () => {
+  const gate=deferred(); const run=createDemoRunner(() => gate.promise); const session={};
+  await run(session,{owner,action:'open'},'token');
+  await assert.rejects(run(session,{owner:'b'.repeat(64),action:'open'},'token'),/outra sessão/);
+  gate.resolve({ready:true}); await session.demo.pending;
 });

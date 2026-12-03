@@ -3,9 +3,26 @@ import re
 import hashlib
 import json
 import os
+import threading
 import urllib.request
 from decimal import Decimal, InvalidOperation
 from dapp_registry import normalize, direct_dapps
+
+_provision_slots = threading.BoundedSemaphore(2)
+
+
+def provision_wallet_background(email, api_key):
+    """Link the account at authentication without delaying login on a fork."""
+    if not demo_enabled() or not _provision_slots.acquire(blocking=False):
+        return
+    def provision():
+        try:
+            provision_wallet(email, api_key)
+        except (OSError, ValueError, KeyError):
+            pass  # /api/me retries provisioning if the demo service is recovering.
+        finally:
+            _provision_slots.release()
+    threading.Thread(target=provision, daemon=True).start()
 
 
 def demo_enabled():

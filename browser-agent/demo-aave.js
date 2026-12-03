@@ -78,6 +78,7 @@ function installWallet({ address, chainId, rpcUrl }) {
 export function demoStatus(session) {
   const demo = session.demo;
   return demo ? { active: session.page === demo.page, stage: demo.stage || '',
+    loading: Boolean(demo.pending), ready: Boolean(demo.ready), failed: Boolean(demo.failed),
     address: demo.metadata?.address || '', protocol: 'Aave V3', simulated: true } : null;
 }
 
@@ -124,20 +125,103 @@ export async function routeDemo(route, session, token) {
   return true;
 }
 
-export async function runDemo(session, request, token) {
+function setDemoStage(session, label) {
+  session.demo.stage = label;
+  const tab = session.tabs?.find(item => item.page === session.demo.page);
+  if (tab) tab.status = label;
+  if (!session.demo.page || session.page === session.demo.page) session.status = label;
+  session.updated = Date.now();
+}
+
+// Opening is an observable background task. Deposits must still wait for the
+// actual fork/UI and a successful receipt before they can report completion.
+export function createDemoRunner(perform) {
+  return async function run(session, request, token) {
+    const { owner, action, amount } = request;
+    const asset = request.asset || 'USDC';
+    if (!/^[a-f0-9]{64}$/.test(owner || '') || !['open', 'supply'].includes(action)) throw Error('Demonstração inválida.');
+    if (!['ETH', 'USDC'].includes(asset)) throw Error('Ativo inválido.');
+    if (action === 'supply' && (!/^\d+(?:\.\d{1,6})?$/.test(String(amount)) || !(Number(amount) > 0 && Number(amount) <= (asset === 'USDC' ? 100000 : 0.09)))) throw Error('Informe um valor dentro do saldo de teste.');
+    if (session.demo && session.demo.owner !== owner) throw Error('Esta demonstração pertence a outra sessão.');
+    const demo = session.demo ||= { owner, page: null, metadata: null, ready: false };
+    if (action === 'open' && demo.page && !demo.page.isClosed()) selectTab(session, registerTab(session, demo.page).id);
+    if (demo.pending) {
+      if (action === 'open') return { ...demo.metadata, starting: true, ready: false, completed: false, pending_action: demo.action };
+      if (demo.action === 'supply' || demo.supplyWaiting) throw Error('Uma operação demo já está em andamento. Acompanhe a confirmação na janela.');
+      demo.supplyWaiting = true;
+      try { await demo.pending; } finally { demo.supplyWaiting = false; }
+    }
+    if (action === 'open' && demo.ready && demo.page && !demo.page.isClosed()) {
+      return { ...demo.metadata, opened: true, ready: true, completed: false };
+    }
+    demo.action = action;
+    demo.failed = false;
+    if (action === 'open') demo.ready = false;
+    setDemoStage(session, 'Abrindo a Aave V3 · preparando sua wallet demo…');
+    const pending = Promise.resolve().then(() => perform(session, request, token)).then(result => {
+      demo.ready = Boolean(result.ready || result.completed);
+      return result;
+    }).catch(error => {
+      demo.ready = false; demo.failed = true;
+      setDemoStage(session, 'Não foi possível concluir esta etapa. Seu progresso está salvo; peça para abrir a Aave novamente.');
+      throw error;
+    }).finally(() => { if (demo.pending === pending) demo.pending = null; });
+    demo.pending = pending;
+    if (action === 'open') {
+      void pending.catch(() => {}); // Failure remains visible in the polled status.
+      return { ...demo.metadata, starting: true, ready: false, completed: false };
+    }
+    return pending;
+  };
+}
+
+export const runDemo = createDemoRunner(prepareDemo);
+
+export async function connectDemoWallet(page, stage) {
+  const connected = page.locator('button').filter({ hasText: /^0x[0-9a-f]+(?:\.\.\.|…)/i });
+  const connect = page.getByRole('button', { name: /^connect wallet$/i });
+  await connected.or(connect).first().waitFor({ state: 'visible', timeout: 20000 });
+  if (await connected.isVisible()) return;
+  await stage('Conectando automaticamente a wallet de demonstração…');
+  await connect.click({ timeout: 5000 }).catch(async error => {
+    if (!await connected.isVisible()) throw error;
+  });
+  const walletOption = page.getByText('Alt-IA Demo', { exact: true });
+  // The wallet picker is rendered asynchronously. An immediate isVisible()
+  // can miss it and leave the browser waiting for a connection nobody starts.
+  await connected.or(walletOption).first().waitFor({ state: 'visible', timeout: 20000 });
+  if (await walletOption.isVisible()) await walletOption.click({ timeout: 5000 });
+  await connected.waitFor({ state: 'visible', timeout: 20000 });
+}
+
+export async function waitForDemoMarket(page, row, stage) {
+  // A new market snapshot may outlive the dApp's first RPC request. Refresh
+  // its failed queries automatically while the same wallet/fork keeps warming.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await row.waitFor({ state: 'visible', timeout: 90000 });
+      return;
+    } catch (error) {
+      if (error.name !== 'TimeoutError' || attempt === 2 || page.isClosed()) throw error;
+      await stage('Wallet conectada · concluindo a primeira carga do mercado…');
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+      await connectDemoWallet(page, stage);
+      await page.getByText('FORK', { exact: true }).waitFor({ state: 'visible', timeout: 30000 });
+    }
+  }
+}
+
+async function prepareDemo(session, request, token) {
   const { owner, action, amount } = request;
   const asset = request.asset || 'USDC';
-  if (!/^[a-f0-9]{64}$/.test(owner || '') || !['open', 'supply'].includes(action)) throw Error('Demonstração inválida.');
-  if (!['ETH', 'USDC'].includes(asset)) throw Error('Ativo inválido.');
-  if (action === 'supply' && (!/^\d+(?:\.\d{1,6})?$/.test(String(amount)) || !(Number(amount) > 0 && Number(amount) <= (asset === 'USDC' ? 100000 : 0.09)))) throw Error('Informe um valor dentro do saldo de teste.');
-  if (session.demo && session.demo.owner !== owner) throw Error('Esta demonstração pertence a outra sessão.');
   const stage = async (label, pause = 0) => {
-    session.demo.stage = label; session.status = label; session.updated = Date.now();
+    setDemoStage(session, label);
     if (pause) await sleep(pause);
   };
-  if (!session.demo) session.demo = { owner, page: null, metadata: null };
   await stage('Preparando sua wallet demo e a Aave V3…');
-  const metadata = await demoCall('/session', { owner }, token);
+  // /wallet returns identity immediately and warms the fork independently.
+  // /session is required only for the transaction baseline when depositing.
+  const metadata = await demoCall(action === 'open' ? '/wallet' : '/session', { owner }, token);
   session.demo.metadata = metadata;
   let page = session.demo.page;
   if (!page || page.isClosed()) {
@@ -155,29 +239,17 @@ export async function runDemo(session, request, token) {
     await page.goto(DAPP, { waitUntil: 'domcontentloaded', timeout: 30000 });
   } else selectTab(session, registerTab(session, page).id);
   await page.bringToFront();
-  const connected = page.locator('button').filter({ hasText: /^0x[0-9a-f]+(?:\.\.\.|…)/i });
-  await connected.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {});
-  if (!await connected.isVisible().catch(() => false)) {
-    await stage('Conectando automaticamente a wallet de demonstração…');
-    const connect = page.getByRole('button', { name: /^connect wallet$/i });
-    await connect.click({ timeout: 5000 }).catch(() => {});
-    const walletOption = page.getByText('Alt-IA Demo', { exact: true });
-    if (await walletOption.isVisible().catch(() => false)) await walletOption.click({ timeout: 5000 });
-    await connected.waitFor({ state: 'visible', timeout: 20000 });
-  }
+  // React as soon as either state is rendered; a new wallet should not sit
+  // through a six-second timeout waiting for a connection it hasn't requested.
+  await connectDemoWallet(page, stage);
   if (await page.getByRole('button', { name: 'Close', exact: true }).isVisible().catch(() => false)) await page.keyboard.press('Escape');
   // Aave hydrates the selected market after its initial mainnet render. A row
   // alone can be visible on mainnet before the fork has actually been selected.
   await page.getByText('FORK', { exact: true }).waitFor({ state: 'visible', timeout: 30000 });
   const row = page.locator(`[data-cy="dashboardSupplyListItem_${asset}"]`);
   if (action === 'open') {
-    const ready = await row.waitFor({ state:'visible', timeout:12000 }).then(()=>true,()=>false);
-    if (!ready) {
-      await stage('Wallet conectada · preparando os dados da Aave em segundo plano…');
-      void row.waitFor({state:'visible',timeout:180000}).then(() => stage('Wallet de teste conectada · pronta para aprender'))
-        .catch(() => stage('Wallet conectada · os dados da Aave ainda estão sendo preparados'));
-      return { ...metadata, opened:true, ready:false, completed:false };
-    }
+    await stage('Wallet conectada · preparando os dados da Aave…');
+    await waitForDemoMarket(page, row, stage);
     const supplied = await demoCall('/rpc', { owner, request:{ jsonrpc:'2.0', id:1, method:'eth_call',
       params:[{ to:'0x98C23E9d8f34FEFb1B7BD6a91B7FF122F4e16F5c',
         data:'0x70a08231'+metadata.address.slice(2).toLowerCase().padStart(64,'0') },'latest'] } }, token);

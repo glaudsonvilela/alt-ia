@@ -1,6 +1,8 @@
 # Wallets de treinamento da Alt-IA
 
-- `/api/me` provisiona uma wallet por conta autenticada. O serviço recebe somente
+- A confirmação do login inicia a criação da wallet em segundo plano; `/api/me`
+  também garante o vínculo para contas existentes ou tentativas interrompidas.
+  O serviço recebe somente
   um identificador derivado no servidor; o cliente não escolhe o dono da wallet.
 - A wallet começa com 100.000 USDC e 0,1 ETH para taxas, exclusivamente no fork.
   A criação leve da wallet ocorre no login; a preparação do estado roda em segundo plano.
@@ -10,6 +12,14 @@
   continuam no seu bloco original, sem migração ou reposição automática do saldo.
 - Aave V3 Ethereum é a primeira integração. Outras redes e protocolos ainda abrem
   como sites normais e não recebem uma conexão automática a esta wallet.
+- Em desktop, o login chama `/api/agent/prepare`: cria uma sessão oculta da Aave
+  com a wallet conectada, sem abrir a janela nem aguardar o carregamento no chat.
+  `/api/agent/start` reutiliza essa sessão. Recarregar a Alt-IA não troca a aba
+  de uma navegação já em andamento. Sessões de navegador ociosas expiram após
+  12 minutos; a wallet e suas posições permanecem salvas e a reconexão é automática.
+  A seleção da wallet aguarda a renderização do seletor da Aave. A primeira carga
+  de um snapshot pode demorar mais que uma consulta do dApp: as consultas são
+  retomadas automaticamente, com até duas recargas da página, sem recriar a wallet.
 - Anvil roda em loopback, sem contas padrão, chain ID 31337. O RPC de origem é
   usado somente para consultar o estado. Transações assinadas vão somente ao fork.
 - Chaves e checkpoints ficam criptografados em `/data`. O navegador e a IA recebem
@@ -47,6 +57,12 @@ tem limite de 1 GB de respostas por IP por dia. O cache reduz leituras repetidas
 erros e respostas ausentes não são armazenados. `ALT_IA_DEMO_RPC_CUPS` limita o
 ritmo do fork (padrão 330, implantação pública validada com 1000). Conexões TLS são
 reutilizadas e leituras de storage adjacente usam lotes de oito posições.
+No login, a preparação cobre reservas, saldos da wallet, posições, modos de risco
+e incentivos. Listas de acesso das consultas do painel antecipam leituras públicas
+do bloco fixado em lotes pequenos, com duas requisições simultâneas e recuo limitado
+se o provedor responder 429. Dados ausentes continuam pela leitura normal. Os
+resultados de consultas são sempre calculados no fork, preservando seus saldos e
+operações; somente dados públicos originais do mesmo bloco entram no cache comum.
 Não existe contratação ou cobrança de conta nesta integração.
 Não reiniciar a carteira nem trocar o bloco original para ocultar essa falha.
 
@@ -56,8 +72,20 @@ somente leitura, tmpfs em `/tmp`, volume persistente em `/data`, todas as capabi
 removidas e `no-new-privileges`. Montar o token interno em
 `/run/secrets/browser-token` como somente leitura. Usar limite de memória e processos.
 O serviço escuta internamente na porta 8840 e aceita apenas chamadas autenticadas.
-Quando a primeira preparação ainda não terminou, abrir a Aave retorna a janela
-com a wallet conectada e informa que os dados estão sendo carregados em segundo plano.
+Abrir a Aave confirma o início imediatamente; a navegação, conexão da wallet e
+leitura do mercado continuam em uma tarefa observável na janela. Não aguardar
+timeouts de conexão ou as linhas de saldo para responder ao comando de abertura.
+O status distingue carregamento, prontidão e falha. Pedidos repetidos reutilizam
+a abertura em curso; um depósito aguarda essa preparação, com proteção contra
+duplicação, e só informa conclusão depois do recibo confirmado e da posição visível.
+
+Validação em 02/12/2026: conta existente preparou o painel em 10,07 s e conta nova
+com cache público disponível em 18,03 s, ambas em segundo plano. Após a preparação,
+o comando autenticado de abertura respondeu em 0,064 s e 0,016 s, respectivamente,
+reutilizando a sessão e a wallet. Esses tempos não representam a primeira carga
+de um snapshot totalmente novo nem incluem a transmissão da janela ao usuário.
+A posição de regressão preservou 99.000 USDC, aproximadamente 1.000 aUSDC e seus
+dois recibos depois da atualização, sem alteração do bloco original.
 
 ## Compatibilidade com Aave
 

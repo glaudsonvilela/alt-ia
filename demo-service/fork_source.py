@@ -3,9 +3,16 @@ import json
 import gzip
 import http.client
 import queue
+import re
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+
+
+class RpcRateLimited(ValueError):
+    pass
 
 
 class RpcPool:
@@ -16,6 +23,13 @@ class RpcPool:
         self.capacity = threading.BoundedSemaphore(8)
 
     def _request(self, payload):
+        for attempt in range(3):
+            try: return self._request_once(payload)
+            except RpcRateLimited:
+                if attempt==2: raise
+                time.sleep(.3 * (2**attempt))
+
+    def _request_once(self, payload):
         with self.capacity:
             try: connection = self.connections.get_nowait()
             except queue.Empty:
@@ -27,6 +41,8 @@ class RpcPool:
                                    {'Content-Type':'application/json','Accept-Encoding':'gzip'})
                 response = connection.getresponse()
                 body = response.read(16_000_001)
+                if response.status == 429:
+                    raise RpcRateLimited('A leitura pública atingiu o limite temporário.')
                 if response.status != 200 or len(body) > 16_000_000:
                     raise ValueError('Leitura pública indisponível.')
                 if response.getheader('Content-Encoding') == 'gzip': body = gzip.decompress(body)
@@ -60,11 +76,57 @@ class ForkSource:
         self.block = block
         self.fetch = fetch
         self.batch = batch
-        self.cache = dict(cached or {})
+        self.cache = {self.cache_key(*json.loads(key)):value for key,value in (cached or {}).items()}
         self.lock = threading.RLock()
         self.key_locks = {}
         self.server = None
         self.hits = self.misses = self.errors = 0
+
+    @staticmethod
+    def cache_key(method, params):
+        params=list(params)
+        if method in ('eth_getStorageAt','eth_getCode','eth_getBalance','eth_getTransactionCount'):
+            params[0]=params[0].lower()
+        if method=='eth_getStorageAt': params[1]=hex(int(params[1],16))
+        return json.dumps([method,params],sort_keys=True,separators=(',',':'))
+
+    def prefetch_calls(self, calls):
+        """Batch immutable state touched by known read-only Aave dashboard calls.
+
+        Access lists are hints from the public snapshot, never replacement call
+        results: Anvil still executes every read using this wallet's local state.
+        A missing hint or failed batch falls back to normal on-demand reads.
+        """
+        if not self.batch: return
+        block=hex(self.block)
+        def access(call):
+            try: return self.fetch('eth_createAccessList',[call,block]).get('accessList',[])
+            except (OSError,ValueError,KeyError,TypeError): return []
+        requests={}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for accesses in pool.map(access,calls[:6]):
+                for item in accesses[:1200]:
+                    address=str(item.get('address','')).lower()
+                    if not re.fullmatch(r'0x[0-9a-f]{40}',address): continue
+                    batch=[(method,[address,block]) for method in ('eth_getCode','eth_getBalance','eth_getTransactionCount')]
+                    batch += [('eth_getStorageAt',[address,hex(int(slot,16)),block]) for slot in item.get('storageKeys',[])[:5000]
+                              if isinstance(slot,str) and re.fullmatch(r'0x[0-9a-fA-F]{64}',slot)]
+                    for method,params in batch:
+                        key=self.cache_key(method,params)
+                        with self.lock: exists=key in self.cache
+                        if not exists: requests[key]=(method,params)
+                        if len(requests)>=10000: break
+                    if len(requests)>=10000: break
+        pending=list(requests.items())[:10000]
+        def fill(group):
+            try: values=self.batch([request for _,request in group])
+            except (OSError,ValueError,KeyError,TypeError): return
+            with self.lock:
+                for index,value in values.items():
+                    if 0<=index<len(group) and value is not None:
+                        self.cache.setdefault(group[index][0],value)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(fill,[pending[i:i+8] for i in range(0,len(pending),8)]))
 
     def request(self, method, params):
         if method not in self.ALLOWED:
@@ -78,7 +140,7 @@ class ForkSource:
                 params.append(hex(self.block))
             elif params[index] in ('latest', 'pending', 'safe', 'finalized'):
                 params[index] = hex(self.block)
-        key = json.dumps([method, params], sort_keys=True, separators=(',', ':'))
+        key = self.cache_key(method,params)
         with self.lock:
             if key in self.cache:
                 self.hits += 1
@@ -103,7 +165,7 @@ class ForkSource:
                         with self.lock:
                             for i,value in values.items():
                                 if 0<=i<len(group):
-                                    self.cache[json.dumps(group[i],sort_keys=True,separators=(',',':'))]=value
+                                    self.cache[self.cache_key(*group[i])]=value
                         result=values.get(slot-base)
                     except Exception: pass  # An endpoint may support single reads only.
                 if result is None: result = self.fetch(method, params)

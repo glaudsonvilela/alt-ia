@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configureForkChain, configureMarketCatalog, createDemoRunner, demoStatus, connectDemoWallet, waitForDemoMarket } from './demo-aave.js';
+import { configureForkChain, configureMarketCatalog, configureDataRefresh, createDemoRunner, demoStatus, connectDemoWallet, waitForDemoMarket } from './demo-aave.js';
+
+test('conversion refreshes actual active queries without replacing the document', async () => {
+  const script='return new Q({defaultOptions:{queries:{refetchOnWindowFocus:!1}}})';
+  const patched=configureDataRefresh(script);const window={};let reads=0;
+  class Q { invalidateQueries(options) {
+    assert.equal(options.type,'active');assert.equal(options.predicate({queryKey:['pool',31337,true]}),true);
+    assert.equal(options.predicate({queryKey:['pool',1,false]}),false);reads++;
+  } }
+  const client=new Function('Q','window',patched)(Q,window);
+  assert.ok(client instanceof Q);await window.altIaRefreshAave();assert.equal(reads,1);
+  assert.equal(configureDataRefresh(patched),patched);
+  assert.equal(configureDataRefresh('unrelated code'),'unrelated code');
+});
 
 test('catalog uses the public base chain without replacing the fork RPC or wallet state', () => {
   const script = 'rpc.chainId=a.chainId;markets(n,{chainIds:[(0,C.tL)(a.chainId)],user:o,suppliesOrderBy:{tokenName:T.Asc}});';
@@ -37,16 +50,13 @@ test('waits for the asynchronous wallet picker before connecting automatically',
 });
 
 test('a cold market recovers its dApp reads without creating a different wallet', async () => {
-  let reads = 0, reloads = 0;
+  let reads = 0, refreshes = 0;
   const timeout = Object.assign(Error('cold snapshot'), { name:'TimeoutError' });
   const row = { waitFor: async () => { if (++reads === 1) throw timeout; } };
-  const connected = { isVisible: async () => true,
-    or: () => ({ first: () => ({ waitFor: async () => {} }) }) };
-  await waitForDemoMarket({ isClosed: () => false, reload: async () => { reloads++; },
-    locator: () => ({ filter: () => connected }), getByRole: () => ({}),
-    getByText: () => ({ waitFor: async () => {} }) }, row, async () => {});
+  await waitForDemoMarket({ isClosed: () => false, waitForFunction: async () => {},
+    evaluate: async () => { refreshes++; } }, row, async () => {});
   assert.equal(reads, 2);
-  assert.equal(reloads, 1);
+  assert.equal(refreshes, 1);
 });
 
 test('opening responds before the slow dApp and coalesces repeat requests', async () => {

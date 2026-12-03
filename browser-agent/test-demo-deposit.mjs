@@ -7,14 +7,15 @@ test('manual zero-balance deposit uses real asset identity, validates amount and
   const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium-browser',args:['--no-sandbox']});
   try {
     const page=await browser.newPage();const requests=[];
-    await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<html><body><button data-cy="supplyButton" disabled>Supply</button><button disabled>Borrow</button><div class="MuiAlert-message">Your Ethereum Fork wallet is empty. Purchase or transfer assets.</div></body></html>'}));
+    await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<html><body><button data-cy="supplyButton" disabled>Supply</button><button disabled>Borrow</button><div class="MuiAlert-message">Your Ethereum Fork wallet is empty. Purchase or transfer assets.</div><script>window.aaveAlertNode=document.querySelector(".MuiAlert-message").firstChild;</script></body></html>'}));
     await page.addInitScript(()=>localStorage.setItem('selectedMarket','fork_proto_mainnet_v3'));
     await page.addInitScript(installDepositAssistant);
     await page.exposeBinding('altIaDepositInfo',(_,reference)=>{assert.equal(reference,'0x'+'3'.repeat(40));return {asset:'CBBTC',decimals:8,can_supply:true,price_usd:'60000'};});
     await page.exposeBinding('altIaDepositStart',(_,request)=>{requests.push(request);return {completed:true};});
     await page.goto('https://app.aave.com/reserve-overview/?underlyingAsset=0x'+'3'.repeat(40));
     const button=page.locator('[data-altia-deposit]');await button.click();
-    assert.match(await page.locator('.MuiAlert-message').innerText(),/conversão automática/);
+    assert.equal(await page.locator('.MuiAlert-message').getAttribute('data-altia-empty'),'');
+    assert.match(await page.locator('.MuiAlert-message').textContent(),/^Your Ethereum Fork wallet/);
     await page.getByRole('heading',{name:'Depositar CBBTC'}).waitFor();
     await page.getByLabel('Quantidade').fill('0.000000001');await page.getByRole('button',{name:'Depositar',exact:true}).click();
     assert.equal(requests.length,0);assert.match(await page.getByRole('status').innerText(),/quantidade válida/);
@@ -26,6 +27,13 @@ test('manual zero-balance deposit uses real asset identity, validates amount and
     assert.equal(await page.locator('[data-altia-deposit]').count(),0);
     assert.equal(await page.locator('[data-cy="supplyButton"]').isVisible(),true);
     assert.equal(await page.locator('[data-cy="supplyButton"]').isDisabled(),true);
+    // Aave/React must still be able to reconcile its original text nodes.
+    await page.evaluate(() => {
+      const message=document.querySelector('.MuiAlert-message');
+      message.removeChild(window.aaveAlertNode);message.append('Saldo atualizado');
+    });
+    await page.evaluate(()=>{window.altIaDepositAgent=false;window.dispatchEvent(new Event('altia:deposit-agent'));});
+    assert.equal(await page.locator('.MuiAlert-message').getAttribute('data-altia-empty'),null);
   } finally {await browser.close();}
 });
 

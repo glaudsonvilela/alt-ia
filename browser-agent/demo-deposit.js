@@ -11,6 +11,7 @@ export function installDepositAssistant() {
       .altia-deposit input{width:100%;box-sizing:border-box;border:1px solid #655d71;border-radius:8px;background:#19191d;color:#fff;padding:12px;font:inherit;margin:6px 0}
       .altia-deposit footer{display:flex;gap:8px;margin-top:20px}.altia-deposit button{font:inherit;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;color:#eee;background:#38343d}.altia-deposit button[type=submit]{background:#b79ad3;color:#17141c;flex:1;font-weight:600}.altia-deposit button:disabled{opacity:.5;cursor:wait}
       .altia-deposit [role=status]{min-height:21px;color:#d5c2ec;font-size:13px}.altia-deposit label{font-weight:600}
+      .MuiAlert-message[data-altia-empty]{font-size:0}.MuiAlert-message[data-altia-empty]::after{content:'Use Supply para depositar com conversão automática do saldo da sua carteira.';font-size:12px}
     `;
     document.head.append(style);
     const createDialog = title => {
@@ -69,9 +70,9 @@ export function installDepositAssistant() {
       for (const [original,item] of buttons) if (!enabled || !original.isConnected) restore(original,item);
       if (!enabled) return;
       for (const message of document.querySelectorAll('.MuiAlert-message')) {
-        if (/^Your Ethereum Fork wallet is empty\. Purchase or transfer assets\.$/.test(message.textContent.trim())) {
-          message.textContent='Use Supply para depositar com conversão automática do saldo da sua carteira.';
-        }
+        // React owns these text nodes. Replacing textContent can make its next
+        // update throw NotFoundError and blank the whole app. Decorate via CSS.
+        message.toggleAttribute('data-altia-empty', /^Your Ethereum Fork wallet is empty\. Purchase or transfer assets\.$/.test(message.textContent.trim()));
       }
       for (const original of document.querySelectorAll('button')) {
         if (buttons.has(original) || original.dataset.altiaDeposit || original.closest('dialog,[data-cy="Modal"]') || original.textContent.trim() !== 'Supply') continue;

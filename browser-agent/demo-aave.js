@@ -1,5 +1,6 @@
 import { registerTab, selectTab } from './browser-tabs.js';
 import { installDepositAssistant, depositResultMessage } from './demo-deposit.js';
+import { bounded } from './browser-lifecycle.js';
 
 const DEMO_RPC = 'https://alt-ia-demo.invalid/rpc';
 const DAPP = 'https://app.aave.com/?marketName=fork_proto_mainnet_v3';
@@ -27,6 +28,15 @@ export function configureMarketCatalog(script) {
   return script.replace(
     /chainIds:\[\(0,([\w$]+)\.([\w$]+)\)\(([\w$]+)\.chainId\)\],user:([\w$]+),suppliesOrderBy:/g,
     (_, module, fn, market, user) => `chainIds:[(0,${module}.${fn})(${market}.chainId===31337?1:${market}.chainId)],user:${market}.chainId===31337?void 0:${user},suppliesOrderBy:`);
+}
+
+export function configureDataRefresh(script) {
+  // Use Aave's own query client to refresh fork balances after an external
+  // conversion. Reloading the document discards the UI and its warmed queries.
+  // This narrowly matched patch is served only to this session's Aave page.
+  if (script.includes('window.altIaRefreshAave=')) return script;
+  return script.replace(/new ([\w$]+)\(\{defaultOptions:\{queries:\{refetchOnWindowFocus:!1\}\}\}\)/,
+    (_, Client) => `(function(){var client=new ${Client}({defaultOptions:{queries:{refetchOnWindowFocus:!1}}});window.altIaRefreshAave=function(){return client.invalidateQueries({type:"active",predicate:function(query){return query.queryKey.includes(31337)}})};return client})()`);
 }
 
 export async function demoCall(path, body, token) {
@@ -146,7 +156,7 @@ export async function routeDemo(route, session, token) {
       const fetchScript = (async () => {
         const response = await route.fetch({ maxRedirects: 0, timeout: 25000 });
         if (response.status() !== 200) throw Error('A interface da Aave não carregou.');
-        const body = configureMarketCatalog(configureForkChain(await response.text()));
+        const body = configureDataRefresh(configureMarketCatalog(configureForkChain(await response.text())));
         const headers = { ...response.headers() };delete headers['content-encoding'];delete headers['content-length'];
         return { status: 200, headers, body };
       })();
@@ -253,19 +263,24 @@ export async function connectDemoWallet(page, stage) {
   await connected.waitFor({ state: 'visible', timeout: 20000 });
 }
 
+export async function refreshDemoData(page) {
+  await page.waitForFunction(() => typeof window.altIaRefreshAave === 'function', null, { timeout: 10000 });
+  await bounded(page.evaluate(async () => {
+    await window.altIaRefreshAave();
+    window.dispatchEvent(new Event('altia:balance-changed'));
+  }), 30000, 'aave_data_refresh_timeout');
+}
+
 export async function waitForDemoMarket(page, row, stage) {
-  // A new market snapshot may outlive the dApp's first RPC request. Refresh
-  // its failed queries automatically while the same wallet/fork keeps warming.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Retry failed reads in place, keeping the connected wallet and visible page.
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await row.waitFor({ state: 'visible', timeout: 90000 });
+      await row.waitFor({ state: 'visible', timeout: 30000 });
       return;
     } catch (error) {
-      if (error.name !== 'TimeoutError' || attempt === 2 || page.isClosed()) throw error;
+      if (error.name !== 'TimeoutError' || attempt === 1 || page.isClosed()) throw error;
       await stage('Wallet conectada · concluindo a primeira carga do mercado…');
-      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
-      await connectDemoWallet(page, stage);
-      await page.getByText('FORK', { exact: true }).waitFor({ state: 'visible', timeout: 30000 });
+      await refreshDemoData(page);
     }
   }
 }
@@ -328,8 +343,8 @@ async function prepareDemo(session, request, token) {
   // The user may have navigated to Markets/reserve details since opening. An
   // operation always uses the native dashboard of this account's existing fork.
   if (!['/','/dashboard/'].includes(new URL(page.url()).pathname)) {
-    await page.goto(DAPP, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    if (action !== 'open') await nativeControls();
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).first().click({ timeout: 10000 });
+    await page.waitForURL(url => ['/','/dashboard/'].includes(url.pathname), { timeout: 15000 });
   }
   // React as soon as either state is rendered; a new wallet should not sit
   // through a six-second timeout waiting for a connection it hasn't requested.
@@ -361,10 +376,7 @@ async function prepareDemo(session, request, token) {
     conversion = await demoCall('/prepare-balance', { owner, asset, amount }, token);
     if (conversion.converted) {
       await stage(`Saldo convertido · atualizando ${asset} na Aave…`);
-      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
-      await nativeControls();
-      await connectDemoWallet(page, stage);
-      await page.getByText('FORK', { exact: true }).waitFor({ state: 'visible', timeout: 30000 });
+      await refreshDemoData(page);
       check = await demoCall('/preflight', { owner, action, amount, asset }, token);
     } else check = { ...check, reason: conversion.reason || check.reason };
   }

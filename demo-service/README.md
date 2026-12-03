@@ -44,6 +44,12 @@ protocolo ou o simulador separado encerra essa inferência. Perguntas e comandos
 citados não autorizam operações. Os ativos, símbolos e casas decimais vêm de
 `getReservesList()` e dos contratos desse fork; não há lista fixa ETH/USDC.
 
+O chat envia um token opaco e vinculado à conta para identificar a janela atual.
+O servidor verifica o token e a aba selecionada antes de considerar o contexto
+da Aave. Perguntas sobre a posição leem o painel aberto. Números em português
+(“mil dólares”, “dez USDT”) e pedidos como “fazer lending” continuam na Aave;
+“emprestar” deposita, enquanto “pegar emprestado” faz borrow.
+
 Antes de operar, o serviço consulta saldo e capacidade de empréstimo. Sem garantia
 ativa ou limite suficiente, não abre outro emulador e não deposita garantia sozinho.
 Depósito não equivale a garantia habilitada: o mercado pode ter LTV zero ou uma
@@ -57,6 +63,22 @@ da cotação em relação ao oracle do fork a 3%. O total inicial continua sendo
 100.000 USDC, além do ETH original para gas; preço, juros e taxas alteram o patrimônio.
 Posições depositadas nunca são sacadas automaticamente para financiar a conversão.
 Sem saldo/rota/liquidez suficientes, a operação informa a limitação sem inventar saldo.
+
+Na janela isolada, Supply abre um formulário compacto de quantidade, inclusive
+para moedas com saldo zero. `/deposit-info` resolve o ativo pelo catálogo real,
+confere disponibilidade e mostra uma estimativa pelo oracle do fork. Ao confirmar,
+o mesmo executor prepara somente a diferença e opera o formulário nativo da Aave.
+Reservas inativas, pausadas, congeladas ou acima do supply cap são bloqueadas antes
+da conversão. Nenhum saldo fictício é mostrado como disponível para todas as moedas.
+O adaptador altera apenas os botões de entrada; os controles nativos de aprovação
+e depósito continuam sendo usados e o resultado exige recibo confirmado.
+
+Validação em 03/12/2026, carteira de integração: o botão Supply de cbBTC com saldo
+zero converteu 59,316865 USDC e depositou 0,001 cbBTC. O aToken reportou 0,00099999
+cbBTC (arredondamento do índice), exibido como 0,0010000 no painel. A leitura pelo
+chat identificou essa posição; “pegue emprestado dez USDT” confirmou um borrow de
+10 USDT e a pergunta seguinte leu a dívida acumulada de 15 USDT. Não foram usadas
+carteiras de usuários nesses testes.
 
 Referências de ABI e endereços:
 [deployments oficiais](https://developers.uniswap.org/docs/protocols/v3/deployments/v3-ethereum-deployments),

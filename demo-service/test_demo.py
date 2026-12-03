@@ -124,7 +124,7 @@ class DemoSafetyTest(unittest.TestCase):
 
     def test_preflight_uses_actual_balance_and_oracle_borrow_limit(self):
         fake=s.Fork.__new__(s.Fork);fake.wallet=unittest.mock.Mock(address='0x'+'1'*40);fake.url='local-only';fake.lock=threading.RLock();fake.asset_cache=s.ASSETS
-        with patch.object(s,'rpc',return_value=hex(99000*10**6)):
+        with patch.object(s,'rpc',return_value=hex(99000*10**6)),patch.object(fake,'supply_terms',return_value={'can_supply':True,'remaining':None}):
             self.assertFalse(fake.preflight('supply','USDC','100000')['allowed'])
             self.assertTrue(fake.preflight('supply','USDC','1000')['allowed'])
         account='0x'+''.join(format(v,'064x') for v in (5000*10**8,0,4000*10**8,8000,7500,10**30))
@@ -132,6 +132,37 @@ class DemoSafetyTest(unittest.TestCase):
         with patch.object(s,'rpc',side_effect=[account,'0x'+'2'*64,hex(100000*10**8)]):
             result=fake.preflight('borrow','WBTC','0.05')
         self.assertEqual(result['reason'],'borrow_limit');self.assertEqual(result['available'],'0.04')
+
+    def test_supply_checks_reserve_restrictions_before_preparing_a_missing_balance(self):
+        fake=s.Fork.__new__(s.Fork);fake.wallet=unittest.mock.Mock(address='0x'+'1'*40);fake.url='local-only';fake.lock=threading.RLock();fake.asset_cache=s.ASSETS
+        for flag in (0,1<<57,1<<60):
+            config=0 if flag==0 else (1<<56)|flag
+            with patch.object(s,'rpc',return_value='0x'+format(config,'064x')+'0'*(14*64)) as request:
+                result=fake.preflight('supply','USDC','1000')
+            self.assertEqual(result['reason'],'reserve_unavailable');self.assertFalse(result['allowed'])
+            self.assertEqual(request.call_count,1)
+        config=(1<<56)|(2000<<116)
+        with patch.object(s,'rpc',side_effect=['0x'+format(config,'064x')+'0'*(14*64),hex(1500*10**6)]):
+            self.assertEqual(fake.preflight('supply','USDC','1000')['reason'],'supply_cap')
+
+    def test_manual_deposit_resolves_only_real_market_assets(self):
+        fake=s.Fork.__new__(s.Fork);fake.url='local-only';fake.lock=threading.RLock();fake.asset_cache={'CBBTC':('0x'+'3'*40,8)}
+        with patch.object(fake,'supply_terms',return_value={'can_supply':True,'remaining':None}),patch.object(s,'rpc',side_effect=['0x'+'4'*64,hex(60000*10**8)]):
+            result=fake.deposit_info('0x'+'3'*40)
+        self.assertEqual(result,{'asset':'CBBTC','decimals':8,'can_supply':True,'price_usd':'60000'})
+        with patch.object(s,'rpc') as request:
+            with self.assertRaises(ValueError):fake.deposit_info('0x'+'9'*40)
+            request.assert_not_called()
+
+    def test_deposited_asset_with_zero_ltv_cannot_be_fixed_by_toggling_collateral(self):
+        fake=s.Fork.__new__(s.Fork);fake.wallet=unittest.mock.Mock(address='0x'+'1'*40);fake.url='local-only';fake.lock=threading.RLock();fake.asset_cache=s.ASSETS
+        account='0x'+'0'*384
+        for ltv,reason in ((0,'collateral_not_eligible'),(7500,'collateral_disabled')):
+            reserve='0x'+format(ltv+(7800<<16),'064x')+'0'*(64*14)
+            with patch.object(s,'rpc',side_effect=[account,reserve,hex(1000*10**6)]) as request:
+                result=fake.preflight('borrow','USDC','1000')
+            self.assertEqual(result['reason'],reason);self.assertFalse(result['allowed'])
+            self.assertTrue(all(call.args[1]=='eth_call' for call in request.call_args_list))
 
     def test_market_reserves_are_discovered_and_cached_not_guessed_from_chat(self):
         fake=s.Fork.__new__(s.Fork);fake.url='local-only';fake.lock=threading.RLock()

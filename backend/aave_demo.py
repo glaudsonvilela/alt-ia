@@ -7,6 +7,7 @@ import threading
 import urllib.request
 from decimal import Decimal, InvalidOperation
 from dapp_registry import normalize, direct_dapps
+from aave_language import numeric_words, request_body
 
 _provision_slots = threading.BoundedSemaphore(2)
 
@@ -45,9 +46,17 @@ def provision_wallet(email, api_key):
     return {key:data[key] for key in ('address','chain_id','initial_usdc','gas_eth','protocol','network','simulated')}
 
 
-ASSETS = {'eth':'ETH', 'weth':'WETH', 'wbtc':'WBTC', 'usdc':'USDC', 'usd':'USDC', 'dolares':'USDC'}
+ASSETS = {'eth':'ETH', 'weth':'WETH', 'wbtc':'WBTC', 'cbtc':'CBBTC', 'usdc':'USDC', 'usd':'USDC', 'dolar':'USDC', 'dolares':'USDC'}
 AMOUNT = r'(?<![\w.,])(\d+(?:[.,]\d+)*)(?:\s*(k|mil))?\s*(?:em\s+|de\s+)?([a-z][a-z0-9._-]{1,19})\b'
 OTHER_CONTEXT = r'\b(?:kamino\w*|morpho|uniswap|meteora|orca|simulador|emulador|tail hedge)\b'
+AMOUNT_FILLER = {'posicao', 'emprestimo', 'borrow', 'supply', 'lending', 'garantia', 'aave', 'para', 'pra', 'na', 'no', 'vez'}
+
+
+def window_question(text):
+    text=normalize(text)
+    return (not re.search(OTHER_CONTEXT+r'|\b(?:pdf|video|noticias?)\b',text)
+            and bool(re.search(r'\b(?:minha|meu|aqui|nessa|nesta|essa|esta|tela|janela|painel)\b',text))
+            and bool(re.search(r'\b(?:saldo|posic\w*|garantia|colateral|collateral|limite|divida|emprest\w*|borrow|deposit\w*|tela|janela|painel)\b',text)))
 
 
 def aave_context(history):
@@ -73,33 +82,41 @@ def parse_amount(number, multiplier):
     return value
 
 
-def demo_request(text, history=None):
+def demo_request(text, history=None, active_aave=False):
     if not isinstance(text,str) or len(text)>500: return None
     text=normalize(text).strip()
     if re.search(r'["“”`\n]|\b(?:nao|nunca|real|mainnet|v4)\b',text): return None
     # Explicit destinations and requests for the separate calculator win over
     # older Aave context. Questions cannot authorize a transaction.
     if re.search(OTHER_CONTEXT,text) or re.search(r'\b(?:video\w*|pdf\w*|documento\w*|noticia\w*)\b',text): return None
-    if not re.search(r'\baave\b',text) and not aave_context(history): return None
+    if not re.search(r'\baave\b',text) and not active_aave and not aave_context(history): return None
     if re.match(r'^(?:como|o que|qual|quanto|por que|se |suponh|explique|expliqu|seria|caso|temos|tenho)',text): return None
     previous=normalize(next((item.get('content','') for item in reversed(history or []) if item.get('role')=='assistant'),''))
-    short=re.fullmatch(AMOUNT,text)
+    try: short=re.fullmatch(AMOUNT,numeric_words(text))
+    except InvalidOperation: short=None
     if short and re.search(r'quanto.*depositar',previous) and 'aave v3' in previous:
         text='deposite '+text
     targets=direct_dapps(text)
     if len(targets)==1 and targets[0]['name'] in ('Aave','Aave V3'): return {'action':'open'}
-    if not re.match(r'^(?:por favor[, ]+)?(?:eu\s+)?(?:(?:quero|pode|vamos|preciso|gostaria de)\s+)?'
+    text=request_body(text)
+    if not re.match(r'^(?:(?:um|uma)\s+)?'
                     r'(?:abr\w*|cri\w*|simul\w*|demonstr\w*|deposit\w*|conect\w*|mostr\w*|'
-                    r'colo[qc]\w*|peg\w*|tom\w*|fac\w*|fazer|supply|borrow|repay|withdraw|apli\w*|troqu\w*|troc\w*|conver\w*|retir\w*|saq\w*|sacar|pagu\w*|quit\w*)\b',text): return None
+                    r'colo[qc]\w*|peg\w*|tom\w*|fac\w*|faz\w*|fiz\w*|supply|lending|lend|emprest\w*|borrow|repay|withdraw|apli\w*|troqu\w*|troc\w*|conver\w*|retir\w*|saq\w*|sacar|pagu\w*|quit\w*)\b',text): return None
     if re.search(r'\b(?:troqu\w*|troc\w*|conver\w*|swap)\b',text): return {'action':'exchange_info'}
     withdrawing=bool(re.search(r'\b(?:retir\w*|saq\w*|sacar|withdraw)\b',text))
     repaying=bool(re.search(r'\b(?:pagu\w*|quit\w*|repay)\b',text))
-    borrowing=bool(re.search(r'\b(?:borrow|emprest\w*)\b',text)) and not repaying
-    supplying=bool(re.search(r'\b(?:deposit\w*|supply|apli\w*|posicao|garantia)\b',text))
+    borrowing=bool(re.search(r'\b(?:borrow|emprestimo|emprestado\w*)\b',text)) and not repaying
+    supplying=bool(re.search(r'\b(?:deposit\w*|supply|lend|lending|emprestar|empreste|empresta|apli\w*|posicao|garantia)\b',text))
     if sum((borrowing,supplying,withdrawing,repaying))>1: return {'action':'clarify'}
     if not any((borrowing,supplying,withdrawing,repaying)):
         return {'action':'open'} if re.search(r'\b(?:abr\w*|conect\w*|mostr\w*)\b',text) else {'action':'clarify'}
-    amounts=list(re.finditer(AMOUNT,text))
+    try: text=numeric_words(text)
+    except InvalidOperation: return {'action':'clarify'}
+    matches=list(re.finditer(AMOUNT,text))
+    amounts=[match for match in matches if match[3] not in AMOUNT_FILLER]
+    # Don't silently ignore an unsupported numeric fragment in a mixed amount.
+    remainder=re.sub(AMOUNT,'',text)
+    if re.search(r'(?<!\w)\d',remainder): return {'action':'clarify'}
     if len(amounts)!=1: return {'action':'clarify'}
     amount=amounts[0]
     try:

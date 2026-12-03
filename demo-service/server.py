@@ -295,6 +295,11 @@ class Fork:
         user=self.wallet.address[2:].lower().zfill(64)
         def call(target,signature,args=''):
             return rpc(self.url,'eth_call',[{'to':target,'data':selector(signature)+args},'latest'])
+        if action=='supply':
+            terms=self.supply_terms(address,decimals)
+            if not terms['can_supply']: return {**result,'reason':'reserve_unavailable'}
+            if terms['remaining'] is not None and units>terms['remaining']:
+                return {**result,'reason':'supply_cap'}
         if action=='repay':
             reserve=call(POOL,'getReserveData(address)',address[2:].zfill(64))[2:]
             debt_token='0x'+reserve[10*64:11*64][-40:]
@@ -319,6 +324,8 @@ class Fork:
             reserve=call(POOL,'getReserveData(address)',address[2:].zfill(64))[2:]
             atoken='0x'+reserve[8*64:9*64][-40:]
             supplied=int(call(atoken,'balanceOf(address)',user),16)
+            if supplied and int(reserve[:64],16) & 0xffff == 0:
+                return {**result,'reason':'collateral_not_eligible','collateral_asset':asset}
             return {**result,'reason':'collateral_disabled' if supplied else 'needs_collateral'}
         oracle='0x'+call(POOL_PROVIDER,'getPriceOracle()')[-40:]
         price=int(call(oracle,'getAssetPrice(address)',address[2:].zfill(64)),16)
@@ -326,6 +333,31 @@ class Fork:
         limit=available*10**decimals//price
         return {**result,'allowed':units<=limit,'reason':'borrow_limit' if units>limit else None,
                 'available':format(Decimal(limit)/10**decimals,'f')}
+
+    def supply_terms(self,address,decimals):
+        raw=rpc(self.url,'eth_call',[{'to':POOL,'data':selector('getReserveData(address)')+address[2:].zfill(64)},'latest'])[2:]
+        config=int(raw[:64],16)
+        active=bool(config & (1<<56));frozen=bool(config & (1<<57));paused=bool(config & (1<<60))
+        cap=(config>>116)&((1<<36)-1)
+        remaining=None
+        if cap:
+            atoken='0x'+raw[8*64:9*64][-40:]
+            total=int(rpc(self.url,'eth_call',[{'to':atoken,'data':selector('totalSupply()')},'latest']),16)
+            remaining=max(0,cap*10**decimals-total)
+        return {'can_supply':active and not frozen and not paused and remaining!=0,'remaining':remaining}
+
+    def deposit_info(self,reference):
+        assets={**self.assets(),'ETH':(WETH,18)}
+        asset=str(reference).upper()
+        if asset not in assets:
+            asset=next((symbol for symbol,(address,_) in assets.items() if address==str(reference).lower()),None)
+        if not asset: raise ValueError('Ativo indisponível neste mercado.')
+        address,decimals=assets[asset]
+        terms=self.supply_terms(address,decimals)
+        oracle='0x'+rpc(self.url,'eth_call',[{'to':POOL_PROVIDER,'data':selector('getPriceOracle()')},'latest'])[-40:]
+        price=int(rpc(self.url,'eth_call',[{'to':oracle,'data':selector('getAssetPrice(address)')+address[2:].zfill(64)},'latest']),16)
+        return {'asset':asset,'decimals':decimals,'can_supply':terms['can_supply'],
+                'price_usd':format(Decimal(price)/10**8,'f')}
 
     def request(self,method,params):
         # Reads run concurrently; signing and checkpoint writes stay serialized.
@@ -453,9 +485,10 @@ class Handler(BaseHTTPRequestHandler):
                 metadata=wallet_metadata(wallet_for(owner,token))
                 warm_wallet(owner,token)
                 return self.respond(200,metadata)
-            if self.path not in ('/session','/rpc','/preflight','/prepare-balance'): raise ValueError('Ação desconhecida.')
+            if self.path not in ('/session','/rpc','/preflight','/prepare-balance','/deposit-info'): raise ValueError('Ação desconhecida.')
             fork=get_fork(owner,token)
             if self.path=='/session': return self.respond(200,fork.metadata())
+            if self.path=='/deposit-info': return self.respond(200,fork.deposit_info(body.get('asset')))
             if self.path=='/preflight':
                 return self.respond(200,fork.preflight(body.get('action'),body.get('asset'),body.get('amount')))
             if self.path=='/prepare-balance':

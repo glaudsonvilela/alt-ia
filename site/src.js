@@ -1139,6 +1139,7 @@ newChatButton?.addEventListener('click', () => {
   chatInput?.focus();
 });
 let agentStarted = false;
+let agentContextToken = '';
 let agentRefreshing = false;
 let agentLastStatePollAt = 0;
 let agentWasRunning = false;
@@ -1450,6 +1451,7 @@ async function stopAgentSession() {
   stopAgentMedia();
   updateAgentDockMedia(null);
   agentStarted = false;
+  agentContextToken = '';
   updateAgentStreams();
   renderAgentTabs([]);
   agentLastShotKey = '';
@@ -1514,6 +1516,7 @@ async function refreshAgentWindow(force = false) {
     const response = await fetch('/api/agent/state', { cache: 'no-store' });
     const state = await response.json();
     if (!response.ok) throw new Error(state.error || 'Sessão encerrada.');
+    agentContextToken = typeof state.context_token === 'string' ? state.context_token : '';
     agentWasRunning = Boolean(state.running || state.demo?.loading);
     renderAgentTabs(state.tabs, Boolean(state.running));
     if (agentStatus && !playing) agentStatus.textContent = state.demo?.active ? state.demo.stage : state.running ? state.status || 'Navegando…' : state.status || 'Pronto';
@@ -1525,7 +1528,7 @@ async function refreshAgentWindow(force = false) {
       agentCursor.hidden = !state.running || !state.cursor || state.url === 'about:blank';
       if (!agentCursor.hidden) { agentCursor.style.left = `${state.cursor.x / 12.8}%`; agentCursor.style.top = `${state.cursor.y / 7.2}%`; }
     }
-  } catch (error) { if (agentStatus) agentStatus.textContent = error.message; }
+  } catch (error) { agentContextToken = ''; if (agentStatus) agentStatus.textContent = error.message; }
   finally { agentRefreshing = false; }
 }
 setInterval(() => { void refreshAgentWindow(); }, 1000);
@@ -2553,7 +2556,7 @@ chatForm?.addEventListener('submit', async (event) => {
       method: 'POST',
       signal: work.controller.signal,
       headers: { 'Content-Type': 'application/json' },
-      body: agentForRequest ? JSON.stringify({ task: text, context: agentConversationContext(conversation) }) : JSON.stringify({ messages: context, stream: true, browser_available: agentDesktop.matches, knowledge_state: previousAnswer?.knowledgeState || null, reading_document: conversation.readingDocument || null, nerd_mode: conversation.nerdMode, nerd_topic: conversation.nerdTopic, chat_context: {
+      body: agentForRequest ? JSON.stringify({ task: text, context: agentConversationContext(conversation) }) : JSON.stringify({ messages: context, stream: true, browser_available: agentDesktop.matches, browser_context: agentStarted && agentOwnerId === conversationId ? agentContextToken || null : null, knowledge_state: previousAnswer?.knowledgeState || null, reading_document: conversation.readingDocument || null, nerd_mode: conversation.nerdMode, nerd_topic: conversation.nerdTopic, chat_context: {
         mode: previousMode, news_topic: previousAnswer?.newsTopic || '', news: previousMode === 'news' ? previousAnswer?.newsContext || previousAnswer?.news || [] : [],
         nerd_query: previousMode === 'nerd' ? previousAnswer?.nerdQuery || '' : '',
         pool_request: previousMode === 'pool' || previousMode === 'historical_pool' ? previousAnswer?.poolRequest || null : null,

@@ -1,4 +1,5 @@
 import { registerTab, selectTab } from './browser-tabs.js';
+import { installDepositAssistant, depositResultMessage } from './demo-deposit.js';
 
 const DEMO_RPC = 'https://alt-ia-demo.invalid/rpc';
 const DAPP = 'https://app.aave.com/?marketName=fork_proto_mainnet_v3';
@@ -217,9 +218,13 @@ export function createDemoRunner(perform) {
       return result;
     }).catch(error => {
       demo.ready = false; demo.failed = true;
+      console.warn(JSON.stringify({event:'demo_step_failed',stage:demo.stage,type:error.name}));
       setDemoStage(session, 'Não foi possível concluir esta etapa. Seu progresso está salvo; peça para abrir a Aave novamente.');
       throw error;
-    }).finally(() => { if (demo.pending === pending) demo.pending = null; });
+    }).finally(async () => {
+      if (demo.pending === pending) demo.pending = null;
+      await demo.page?.evaluate(() => { window.altIaDepositAgent=false;window.dispatchEvent(new Event('altia:deposit-agent')); }).catch(() => {});
+    });
     demo.pending = pending;
     if (action === 'open') {
       void pending.catch(() => {}); // Failure remains visible in the polled status.
@@ -288,18 +293,43 @@ async function prepareDemo(session, request, token) {
       if (caller !== page || new URL(frame.url()).origin !== 'https://app.aave.com') throw Error('Wallet disponível apenas no dApp de demonstração.');
       return demoCall('/rpc', { owner, request: payload }, token);
     });
+    const checkCaller = ({frame,page:caller}) => {
+      if (caller !== page || frame !== page.mainFrame() || new URL(frame.url()).origin !== 'https://app.aave.com' || session.demo.owner !== owner)
+        throw Error('Depósito disponível apenas nesta wallet e nesta janela.');
+    };
+    await page.exposeBinding('altIaDepositInfo', async (source, asset) => {
+      checkCaller(source);
+      return demoCall('/deposit-info', {owner,asset}, token);
+    });
+    await page.exposeBinding('altIaDepositStart', async (source, payload) => {
+      checkCaller(source);
+      if (session.page !== page || session.demo.pending || Date.now() < (session.manualBlockedUntil || 0)) throw Error('Aguarde a operação atual.');
+      let result;
+      try { result=await runDemo(session,{owner,action:'supply',asset:payload?.asset,amount:payload?.amount},token); }
+      catch { result={completed:false}; }
+      await page.evaluate(detail => window.dispatchEvent(new CustomEvent('altia:deposit-result',{detail})),
+        {completed:Boolean(result.completed),message:depositResultMessage(result)}).catch(() => {});
+      return {completed:Boolean(result.completed)};
+    });
     await page.addInitScript(installWallet, { address: metadata.address, chainId: metadata.chain_id, rpcUrl: DEMO_RPC });
+    await page.addInitScript(installDepositAssistant);
     await stage('Abrindo a Aave V3 com sua wallet…');
     await page.goto(DAPP, { waitUntil: 'domcontentloaded', timeout: 30000 });
   } else selectTab(session, registerTab(session, page).id);
   await page.bringToFront();
+  const nativeControls = async () => page.evaluate(() => {
+    window.altIaDepositAgent=true;window.dispatchEvent(new Event('altia:deposit-agent'));
+    document.querySelectorAll('dialog.altia-deposit').forEach(dialog=>dialog.remove());
+  });
+  if (action !== 'open') await nativeControls();
   // Aave hides its header while scrolling. Bring the wallet controls back before
   // checking connection; an off-screen header is not a disconnected wallet.
   await page.evaluate(() => window.scrollTo(0, 0));
   // The user may have navigated to Markets/reserve details since opening. An
   // operation always uses the native dashboard of this account's existing fork.
-  if (action !== 'open' && new URL(page.url()).pathname !== '/') {
+  if (!['/','/dashboard/'].includes(new URL(page.url()).pathname)) {
     await page.goto(DAPP, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (action !== 'open') await nativeControls();
   }
   // React as soon as either state is rendered; a new wallet should not sit
   // through a six-second timeout waiting for a connection it hasn't requested.
@@ -332,6 +362,7 @@ async function prepareDemo(session, request, token) {
     if (conversion.converted) {
       await stage(`Saldo convertido · atualizando ${asset} na Aave…`);
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+      await nativeControls();
       await connectDemoWallet(page, stage);
       await page.getByText('FORK', { exact: true }).waitFor({ state: 'visible', timeout: 30000 });
       check = await demoCall('/preflight', { owner, action, amount, asset }, token);
@@ -344,7 +375,7 @@ async function prepareDemo(session, request, token) {
   await row.waitFor({ state: 'visible', timeout: 90000 });
   await stage(`1/4 · Selecionando ${({supply:'o depósito',borrow:'o empréstimo',repay:'o pagamento',withdraw:'o saque'})[action]} de ${amount} ${asset}`, 400);
   await row.scrollIntoViewIfNeeded();
-  const button = row.locator('button').filter({ hasText: new RegExp(`^${({supply:'Supply',borrow:'Borrow',repay:'Repay',withdraw:'Withdraw'})[action]}$`,'i') });
+  const button = row.locator('button:not([data-altia-deposit])').filter({ hasText: new RegExp(`^${({supply:'Supply',borrow:'Borrow',repay:'Repay',withdraw:'Withdraw'})[action]}$`,'i') });
   if (await button.isDisabled()) {
     return { ...metadata, ...check, opened: true, ready: true, completed: false, blocked: true, reason: 'unavailable' };
   }

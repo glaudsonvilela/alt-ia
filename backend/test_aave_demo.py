@@ -4,6 +4,9 @@ from aave_demo import demo_request, account_owner
 
 
 class DemoRoutingTest(unittest.TestCase):
+    def test_common_cbbtc_spelling_resolves_to_market_symbol(self):
+        self.assertEqual(demo_request('deposite 0,001 cbtc na aave'),{'action':'supply','asset':'CBBTC','amount':'0.001'})
+
     def test_login_prepares_account_wallet_without_a_transaction(self):
         import agent_browser as agent
         with patch.object(agent, 'worker_call', side_effect=[{'id':'a'*48}, {'result':{'starting':True}}]) as worker:
@@ -84,6 +87,7 @@ class DemoRoutingTest(unittest.TestCase):
     def test_short_amount_keeps_demo_context(self):
         history=[{'role':'assistant','content':'Sua wallet demo está conectada à Aave V3. Quanto quer depositar?'}]
         self.assertEqual(demo_request('1000 USDC',history),{'action':'supply','amount':'1000','asset':'USDC'})
+        self.assertEqual(demo_request('mil dolares',history),{'action':'supply','amount':'1000','asset':'USDC'})
         self.assertIsNone(demo_request('1000 USDC'))
 
     def test_borrow_screenshot_and_context_use_aave(self):
@@ -98,6 +102,46 @@ class DemoRoutingTest(unittest.TestCase):
             self.assertEqual(demo_request(f'borrow 100 {asset}',history),{'action':'borrow','amount':'100','asset':asset.upper()})
         for command,action in (('retire','withdraw'),('pague','repay'),('repay','repay')):
             self.assertEqual(demo_request(f'{command} 10 USDT na Aave V3 para mim'),{'action':action,'amount':'10','asset':'USDT'})
+
+    def test_real_screenshot_phrases_use_the_same_aave(self):
+        history=[{'role':'user','content':'abre a aave'},
+                 {'role':'assistant','content':'Abrindo o simulador de lending aqui na Alt-IA.'}]
+        for text,action in (
+            ('quero que coloque na aave borrow de mil dolares','borrow'),
+            ('quero fazer lending de mil dolares','supply'),
+            ('emprestar mil dolares','supply'),
+            ('gostaria que voce pegasse emprestado mil dólares','borrow'),
+            ('poderia fazer um borrow de mil USDC','borrow')):
+            self.assertEqual(demo_request(text,history),{'action':action,'amount':'1000','asset':'USDC'},text)
+
+    def test_spoken_amounts_never_execute_a_partial_number(self):
+        for phrase,number in (('dois mil e quinhentos','2500'),('quinhentos','500'),
+                              ('vinte e cinco','25'),('cem mil','100000'),('2 mil','2000')):
+            self.assertEqual(demo_request(f'deposite {phrase} USDT na Aave'),
+                             {'action':'supply','amount':number,'asset':'USDT'},phrase)
+        for phrase in ('mil e 500','vinte cinco','dois mil mil'):
+            self.assertEqual(demo_request(f'deposite {phrase} USDT na Aave')['action'],'clarify',phrase)
+
+    def test_selected_window_is_context_but_never_overrides_current_destination(self):
+        self.assertEqual(demo_request('emprestar mil dolares',active_aave=True),
+                         {'action':'supply','amount':'1000','asset':'USDC'})
+        self.assertIsNone(demo_request('emprestar mil dolares'))
+        for text in ('deposite mil USDC na Kamino','abra o simulador de lending',
+                     'como funciona lending?','não quero que deposite mil USDC',
+                     'abra o vídeo da Aave'):
+            self.assertIsNone(demo_request(text,active_aave=True),text)
+
+    def test_active_window_checks_actual_page_not_background_wallet(self):
+        import agent_browser as agent
+        state={'url':'https://app.aave.com/?marketName=fork_proto_mainnet_v3',
+               'demo':{'active':True,'simulated':True}}
+        with patch.object(agent,'worker_call',return_value=state):
+            self.assertTrue(agent.active_aave_window('a'*48,'key'))
+        for change in ({'demo':{'active':False,'simulated':True}},
+                       {'url':'https://app.aave.com/?marketName=proto_mainnet_v3'},
+                       {'url':'https://kamino.com/home'}):
+            with patch.object(agent,'worker_call',return_value={**state,**change}):
+                self.assertFalse(agent.active_aave_window('a'*48,'key'))
 
     def test_context_does_not_override_current_intent_or_change_protocol(self):
         history=[{'role':'user','content':'abra a Aave'}]

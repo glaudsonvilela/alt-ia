@@ -23,11 +23,11 @@ from news_agent import run as run_news_agent
 from wallet_lookup import WalletInputError, WalletUnavailable, parse_wallet_text, validate_request
 from wallet_agent import analyze_wallet
 from research_agent import search_web
-from agent_browser import cookie_value, session_from_cookie, session_path, worker_call, open_browser_stream, prepare_account_browser, run as run_browser_agent
+from agent_browser import cookie_value, session_from_cookie, session_path, worker_call, open_browser_stream, prepare_account_browser, active_aave_window, run as run_browser_agent
 from agent_browser import WORKER as BROWSER_WORKER, secret as browser_secret
 from agent_live import open_live, relay_live
 from dapp_registry import direct_dapps, dapp_task
-from aave_demo import demo_request, demo_enabled, account_owner, provision_wallet, provision_wallet_background
+from aave_demo import demo_request, demo_enabled, account_owner, provision_wallet, provision_wallet_background, window_question
 from lending_market import LendingMarketError, markets as lending_markets, market as lending_market, wallet as lending_wallet
 from access_auth import AuthError, AuthService, cookie_value as auth_cookie_value
 from history_store import HistoryStore
@@ -463,6 +463,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/agent/state":
                 state = worker_call("GET", session_path(session_id, "/status"), API_KEY)
+                state['context_token'] = cookie_value(session_id, API_KEY, self.authenticated_email)
                 with agent_running_lock:
                     state["running"] = session_id in agent_running
                 cookie = f"alt_ia_agent={cookie_value(session_id, API_KEY, self.authenticated_email)}; HttpOnly; Secure; SameSite=Strict; Path=/api/agent; Max-Age=720"
@@ -511,11 +512,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/agent/run":
                 try:
                     if blocked_request(str(payload.get('task',''))):
-                        return self.respond(200, {'reply':PRIVACY_REFUSAL})
-                    payload = redact_tree(payload)
-                    demo_owner = account_owner(self.authenticated_email, API_KEY)
-                    worker_call('POST', session_path(session_id, '/manual-lock'), API_KEY, {'locked': True}, timeout=5)
-                    return self.respond(200, run_browser_agent(payload.get("task"), session_id, API_KEY, payload.get("context"), demo_owner=demo_owner))
+                        result={'reply':PRIVACY_REFUSAL}
+                    else:
+                        payload = redact_tree(payload)
+                        demo_owner = account_owner(self.authenticated_email, API_KEY)
+                        worker_call('POST', session_path(session_id, '/manual-lock'), API_KEY, {'locked': True}, timeout=5)
+                        result=run_browser_agent(payload.get("task"), session_id, API_KEY, payload.get("context"), demo_owner=demo_owner)
                 finally:
                     try:
                         worker_call('POST', session_path(session_id, '/manual-lock'), API_KEY, {'locked': False}, timeout=5)
@@ -523,6 +525,9 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                     with agent_running_lock:
                         agent_running.discard(session_id)
+                # Release the browser before delivering the answer: an immediate
+                # follow-up must not be rejected as if the previous task still ran.
+                return self.respond(200,result)
             actions = {"navigate", "manual-click", "manual-move", "type", "key", "scroll", "select-tab", "input"}
             action = path.removeprefix("/api/agent/")
             if action not in actions:
@@ -795,6 +800,9 @@ class Handler(BaseHTTPRequestHandler):
             raw_messages = payload["messages"]
             stream_response = payload.get("stream") is True
             browser_available = payload.get('browser_available') is True
+            browser_context = payload.get('browser_context')
+            if browser_context is not None and (not isinstance(browser_context,str) or len(browser_context)>120):
+                raise ValueError
             news_request = payload.get('news_request') == 'daily'
             knowledge_token = payload.get("knowledge_state")
             reading_id = payload.get("reading_document")
@@ -841,8 +849,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {'reply':PRIVACY_REFUSAL,'mode':'general'})
             if news_request:
                 return self.respond(200, summarize_news(run_news_agent('Resumo das notícias de hoje')))
-            if demo_enabled() and browser_available and not nerd_mode and simulation_request is None and wallet_request is None and demo_request(user_text, messages[:-1]):
-                return self.respond(200, {'agent_request': {'task':user_text}, 'mode':'agent'})
+            if demo_enabled() and browser_available and not nerd_mode and simulation_request is None and wallet_request is None:
+                browser_session = session_from_cookie('alt_ia_agent='+browser_context,API_KEY,self.authenticated_email) if browser_context else None
+                active_aave = bool(browser_session and active_aave_window(browser_session,API_KEY))
+                if demo_request(user_text, messages[:-1], active_aave=active_aave) or (active_aave and window_question(user_text)):
+                    return self.respond(200, {'agent_request': {'task':user_text}, 'mode':'agent'})
             # An explicit protocol opening does not need document retrieval or a model call.
             dapps = direct_dapps(user_text) if browser_available and not nerd_mode and simulation_request is None and wallet_request is None else []
             if dapps:

@@ -44,7 +44,7 @@ def blocked_request(text):
 
 _cache=OrderedDict();_lock=threading.Lock()
 # Machine identifiers/URLs are never rewritten; they remain subject to route authorization.
-OPAQUE={'id','key','source_key','source_ids','source_ids_shown','document_ids','url','download_url','picture','knowledge_state','scenario_token','token','role','kind','mode','intent','mime','type','status','model','account_id','project_id'}
+OPAQUE={'id','key','source_key','source_ids','source_ids_shown','document_ids','url','download_url','picture','knowledge_state','scenario_token','context_token','browser_context','token','role','kind','mode','intent','mime','type','status','model','account_id','project_id'}
 TEXT={'reply','answer','content','title','name','filename','excerpt','question','request','speech','commentary','summary','description','label','text','ocr','task','query','web_query','current_request','request_quote'}
 
 def redact_texts(texts):

@@ -112,3 +112,16 @@ test('another account cannot reuse an opening task or wallet', async () => {
   await assert.rejects(run(session,{owner:'b'.repeat(64),action:'open'},'token'),/outra sessão/);
   gate.resolve({ready:true}); await session.demo.pending;
 });
+
+test('borrowing shares the existing account and serializes all wallet writes', async () => {
+  const receipt=deferred();const performed=[];
+  const run=createDemoRunner(async (session,request) => { performed.push(request);return receipt.promise; });
+  const session={};
+  const borrowed=run(session,{owner,action:'borrow',asset:'USDC',amount:'1000'},'token');
+  await assert.rejects(run(session,{owner,action:'supply',asset:'USDC',amount:'1000'},'token'),/já está em andamento/);
+  await assert.rejects(run(session,{owner,action:'borrow',asset:'WBTC',amount:'0.01'},'token'),/já está em andamento/);
+  assert.equal(performed.length,1);
+  receipt.resolve({completed:false,ready:true,blocked:true,reason:'needs_collateral'});
+  assert.equal((await borrowed).completed,false);
+  assert.equal(session.demo.ready,true);
+});

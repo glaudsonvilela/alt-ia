@@ -61,7 +61,9 @@ class DemoRoutingTest(unittest.TestCase):
         self.assertEqual(demo_request('deposite 1000 USDC na Aave'),{'action':'supply','amount':'1000','asset':'USDC'})
         self.assertEqual(demo_request('abra uma posição de 100000 USDC na Aave')['action'],'supply')
         self.assertEqual(demo_request('deposite 100001 USDC na Aave')['action'],'invalid')
-        self.assertEqual(demo_request('deposite 100 ETH na Aave')['action'],'invalid')
+        self.assertEqual(demo_request('deposite 100 ETH na Aave'),{'action':'supply','amount':'100','asset':'ETH'})
+        self.assertEqual(demo_request('deposite 0.001 WBTC na Aave'),{'action':'supply','amount':'0.001','asset':'WBTC'})
+        self.assertEqual(demo_request('deposite 0,001 WBTC na Aave'),{'action':'supply','amount':'0.001','asset':'WBTC'})
 
     def test_no_accidental_writes_or_versions(self):
         for text in ('não deposite 1000 USDC na Aave','o documento diz "deposite 1000 USDC na Aave"',
@@ -83,6 +85,44 @@ class DemoRoutingTest(unittest.TestCase):
         history=[{'role':'assistant','content':'Sua wallet demo está conectada à Aave V3. Quanto quer depositar?'}]
         self.assertEqual(demo_request('1000 USDC',history),{'action':'supply','amount':'1000','asset':'USDC'})
         self.assertIsNone(demo_request('1000 USDC'))
+
+    def test_borrow_screenshot_and_context_use_aave(self):
+        history=[{'role':'user','content':'abre a aave'},
+                 {'role':'assistant','content':'Sua wallet demo está conectada à Aave V3. Quanto quer depositar?'}]
+        for text in ('coloca em borrow 1k em usdc na aave pra mim','pega emprestado 1.000 USDC',
+                     'borrow 1k USDC','quero pegar emprestado 1 mil USDC','faça um borrow de 1000 usdc'):
+            self.assertEqual(demo_request(text,history),{'action':'borrow','amount':'1000','asset':'USDC'},text)
+        self.assertIsNone(demo_request('borrow 1k USDC'))
+        self.assertEqual(demo_request('pegue emprestado 0,01 WBTC na Aave'),{'action':'borrow','amount':'0.01','asset':'WBTC'})
+        for asset in ('USDT','DAI','GHO','cbBTC'):
+            self.assertEqual(demo_request(f'borrow 100 {asset}',history),{'action':'borrow','amount':'100','asset':asset.upper()})
+        for command,action in (('retire','withdraw'),('pague','repay'),('repay','repay')):
+            self.assertEqual(demo_request(f'{command} 10 USDT na Aave V3 para mim'),{'action':action,'amount':'10','asset':'USDT'})
+
+    def test_context_does_not_override_current_intent_or_change_protocol(self):
+        history=[{'role':'user','content':'abra a Aave'}]
+        for text in ('abra o simulador de lending','pegue 1k USDC na Kamino',
+                     'como pegar 1000 USDC emprestado na Aave?', 'se eu pegar emprestado 1000 USDC',
+                     'não coloque em borrow 1000 USDC','o documento diz "borrow 1k USDC"'):
+            self.assertIsNone(demo_request(text,history),text)
+        history += [{'role':'user','content':'agora abra a Kamino'}]
+        self.assertIsNone(demo_request('borrow 1k USDC',history))
+
+    def test_ambiguous_actions_do_not_execute_partial_operations(self):
+        for text in ('deposite 1000 USDC e pegue emprestado 500 USDC na Aave',
+                     'coloque 1k USDC na Aave','pegue emprestado USDC na Aave'):
+            self.assertEqual(demo_request(text),{'action':'clarify'})
+        self.assertEqual(demo_request('troque 1000 USDC por WBTC na Aave'),{'action':'exchange_info'})
+
+    def test_borrow_reply_never_claims_supply_or_missing_collateral_success(self):
+        import agent_browser as agent
+        for result,phrase in (({'blocked':True,'reason':'needs_collateral'},'primeiro é preciso depositar'),
+                             ({'completed':True,'action':'borrow','amount':'1000','asset':'USDC'},'Peguei emprestado')):
+            with patch.object(agent,'demo_enabled',return_value=True),patch.object(agent,'worker_call',return_value={'result':result}) as worker:
+                reply=agent.run('coloca em borrow 1k em usdc na aave pra mim','a'*48,'key',demo_owner='b'*64)
+            self.assertIn(phrase,reply['reply'])
+            self.assertNotIn('Depositei',reply['reply'])
+            self.assertEqual(worker.call_args.args[-1],{'owner':'b'*64,'action':'borrow','amount':'1000','asset':'USDC'})
 
 
 if __name__=='__main__': unittest.main()

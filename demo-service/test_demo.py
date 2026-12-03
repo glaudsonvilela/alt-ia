@@ -115,5 +115,62 @@ class DemoSafetyTest(unittest.TestCase):
         for method in ('eth_sendRawTransaction','personal_sign','eth_signTypedData_v4','anvil_setBalance','anvil_impersonateAccount'):
             with self.assertRaises(ValueError): fake.request(method,[])
 
+    def test_borrow_preflight_needs_collateral_and_never_writes(self):
+        fake=s.Fork.__new__(s.Fork);fake.wallet=unittest.mock.Mock(address='0x'+'1'*40);fake.url='local-only';fake.lock=threading.RLock();fake.asset_cache=s.ASSETS
+        with patch.object(s,'rpc',return_value='0x'+'0'*384) as request:
+            result=fake.preflight('borrow','USDC','1000')
+        self.assertFalse(result['allowed']);self.assertEqual(result['reason'],'needs_collateral')
+        self.assertTrue(all(c.args[1]=='eth_call' for c in request.call_args_list))
+
+    def test_preflight_uses_actual_balance_and_oracle_borrow_limit(self):
+        fake=s.Fork.__new__(s.Fork);fake.wallet=unittest.mock.Mock(address='0x'+'1'*40);fake.url='local-only';fake.lock=threading.RLock();fake.asset_cache=s.ASSETS
+        with patch.object(s,'rpc',return_value=hex(99000*10**6)):
+            self.assertFalse(fake.preflight('supply','USDC','100000')['allowed'])
+            self.assertTrue(fake.preflight('supply','USDC','1000')['allowed'])
+        account='0x'+''.join(format(v,'064x') for v in (5000*10**8,0,4000*10**8,8000,7500,10**30))
+        # $4,000 capacity / $100,000 per WBTC = 0.04 WBTC; integer arithmetic.
+        with patch.object(s,'rpc',side_effect=[account,'0x'+'2'*64,hex(100000*10**8)]):
+            result=fake.preflight('borrow','WBTC','0.05')
+        self.assertEqual(result['reason'],'borrow_limit');self.assertEqual(result['available'],'0.04')
+
+    def test_market_reserves_are_discovered_and_cached_not_guessed_from_chat(self):
+        fake=s.Fork.__new__(s.Fork);fake.url='local-only';fake.lock=threading.RLock()
+        usdt='0x'+'3'*40
+        def reply(url,method,params):
+            self.assertEqual(method,'eth_call')
+            data=params[0]['data']
+            if data==s.selector('getReservesList()'):return '0x'+format(32,'064x')+format(1,'064x')+usdt[2:].zfill(64)
+            if data==s.selector('symbol()'):return '0x'+format(32,'064x')+format(4,'064x')+'USDT'.encode().hex().ljust(64,'0')
+            if data==s.selector('decimals()'):return hex(6)
+            self.fail('unexpected RPC')
+        with patch.object(s,'rpc',side_effect=reply) as request:
+            self.assertEqual(fake.assets(),{'USDT':(usdt,6)})
+            fake.assets();self.assertEqual(request.call_count,3)
+        address='0x'+'1'*40
+        data=s.selector('approve(address,uint256)')+s.POOL[2:].zfill(64)+format(1000,'064x')
+        good={'from':address,'to':usdt,'data':data,'chainId':'0x7a69'}
+        s.validate_transaction(good,address,{usdt})
+        with self.assertRaises(ValueError):s.validate_transaction({**good,'to':'0x'+'4'*40},address,{usdt})
+        with self.assertRaises(ValueError):s.validate_transaction({**good,'data':data[:10]+('4'*40).zfill(64)+format(1000,'064x')},address,{usdt})
+
+    def test_wbtc_borrow_only_to_own_wallet_and_aave(self):
+        address='0x'+'1'*40
+        data=s.selector('borrow(address,uint256,uint256,uint16,address)')+s.WBTC[2:].zfill(64)+format(10000,'064x')+format(2,'064x')+'0'*64+address[2:].zfill(64)
+        good={'from':address,'to':s.POOL,'data':data,'chainId':'0x7a69'}
+        s.validate_transaction(good,address)
+        with self.assertRaises(ValueError):s.validate_transaction({**good,'data':data[:-64]+('2'*40).zfill(64)},address)
+        with self.assertRaises(ValueError):s.validate_transaction({**good,'chainId':'0x1'},address)
+
+    def test_native_eth_delegation_and_withdrawal_stay_in_own_fork(self):
+        address='0x'+'1'*40;tokens={'aToken':'0x'+'2'*40,'debtToken':'0x'+'3'*40}
+        data=s.selector('approveDelegation(address,uint256)')+s.GATEWAY[2:].zfill(64)+format(10**16,'064x')
+        tx={'from':address,'to':tokens['debtToken'],'data':data,'chainId':'0x7a69'}
+        s.validate_transaction(tx,address,{s.WETH},tokens)
+        with self.assertRaises(ValueError):s.validate_transaction({**tx,'data':data[:10]+('4'*40).zfill(64)+data[-64:]},address,{s.WETH},tokens)
+        data=s.selector('withdrawETH(address,uint256,address)')+s.POOL[2:].zfill(64)+format(10**16,'064x')+address[2:].zfill(64)
+        tx={**tx,'to':s.GATEWAY,'data':data}
+        s.validate_transaction(tx,address,{s.WETH},tokens)
+        with self.assertRaises(ValueError):s.validate_transaction({**tx,'data':data[:-64]+('4'*40).zfill(64)},address,{s.WETH},tokens)
+
 
 if __name__=='__main__': unittest.main()

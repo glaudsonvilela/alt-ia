@@ -36,6 +36,36 @@
 - O agente opera os controles do dApp, confirma recibo e posição no painel. O modo
   genérico do navegador continua sem autorização para operações financeiras reais.
 
+## Ativos e contexto da conversa
+
+Pedidos de depósito, borrow, pagamento e saque usam o contexto recente da Aave.
+`1k USDT` é interpretado como 1.000 USDT. Um pedido explícito para abrir outro
+protocolo ou o simulador separado encerra essa inferência. Perguntas e comandos
+citados não autorizam operações. Os ativos, símbolos e casas decimais vêm de
+`getReservesList()` e dos contratos desse fork; não há lista fixa ETH/USDC.
+
+Antes de operar, o serviço consulta saldo e capacidade de empréstimo. Sem garantia
+ativa ou limite suficiente, não abre outro emulador e não deposita garantia sozinho.
+Depósito não equivale a garantia habilitada: o mercado pode ter LTV zero ou uma
+chave Collateral desativada. A interface/contrato continua impondo essas regras.
+
+Se faltar saldo para depósito ou pagamento, `/prepare-balance` tenta adquirir
+somente a diferença com ativos líquidos já existentes. Executa swaps exact-output
+no fork, sem alterar storage de saldo nem emitir novos fundos. Consulta pools
+Uniswap V3 diretos e via WETH, compara cotações, limita slippage a 0,5% e desvio
+da cotação em relação ao oracle do fork a 3%. O total inicial continua sendo
+100.000 USDC, além do ETH original para gas; preço, juros e taxas alteram o patrimônio.
+Posições depositadas nunca são sacadas automaticamente para financiar a conversão.
+Sem saldo/rota/liquidez suficientes, a operação informa a limitação sem inventar saldo.
+
+Referências de ABI e endereços:
+[deployments oficiais](https://developers.uniswap.org/docs/protocols/v3/deployments/v3-ethereum-deployments),
+[exact-output e caminhos invertidos](https://developers.uniswap.org/docs/protocols/v3/guides/swapping/multi-hop-swapping).
+As cotações e transações são locais ao fork; não são ordens enviadas aos agregadores
+públicos do botão Swap da Aave. Esses serviços externos, bridges e outras redes
+não estão cobertos pela preparação automática. Não apresentar toda integração
+externa da interface como disponível no ambiente local.
+
 ## Limite do modelo de mercado
 
 O estado de mercado e os preços partem do bloco de criação do fork. Blocos e juros

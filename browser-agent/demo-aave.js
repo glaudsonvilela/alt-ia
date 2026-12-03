@@ -46,6 +46,7 @@ function installWallet({ address, chainId, rpcUrl }) {
   localStorage.setItem('selectedMarket', 'fork_proto_mainnet_v3');
   localStorage.removeItem('readOnlyModeAddress');
   localStorage.setItem('walletApprovalPreferences', JSON.stringify({ [address.toLowerCase()]: 'Transaction' }));
+  if (localStorage.getItem('showSupplyZeroAssets') === null) localStorage.setItem('showSupplyZeroAssets', 'true');
   const chain = '0x' + chainId.toString(16);
   const listeners = new Map();
   const provider = {
@@ -192,15 +193,15 @@ export function createDemoRunner(perform) {
   return async function run(session, request, token) {
     const { owner, action, amount } = request;
     const asset = request.asset || 'USDC';
-    if (!/^[a-f0-9]{64}$/.test(owner || '') || !['open', 'supply'].includes(action)) throw Error('Demonstração inválida.');
-    if (!['ETH', 'USDC'].includes(asset)) throw Error('Ativo inválido.');
-    if (action === 'supply' && (!/^\d+(?:\.\d{1,6})?$/.test(String(amount)) || !(Number(amount) > 0 && Number(amount) <= (asset === 'USDC' ? 100000 : 0.09)))) throw Error('Informe um valor dentro do saldo de teste.');
+    if (!/^[a-f0-9]{64}$/.test(owner || '') || !['open', 'supply', 'borrow', 'repay', 'withdraw'].includes(action)) throw Error('Demonstração inválida.');
+    if (!/^[A-Z][A-Z0-9._-]{1,19}$/.test(asset)) throw Error('Ativo inválido.');
+    if (action !== 'open' && (!/^\d+(?:\.\d{1,18})?$/.test(String(amount)) || !(Number(amount) > 0 && Number(amount) <= 100000))) throw Error('Informe um valor dentro do saldo ou limite de empréstimo.');
     if (session.demo && session.demo.owner !== owner) throw Error('Esta demonstração pertence a outra sessão.');
     const demo = session.demo ||= { owner, page: null, metadata: null, ready: false };
     if (action === 'open' && demo.page && !demo.page.isClosed()) selectTab(session, registerTab(session, demo.page).id);
     if (demo.pending) {
       if (action === 'open') return { ...demo.metadata, starting: true, ready: false, completed: false, pending_action: demo.action };
-      if (demo.action === 'supply' || demo.supplyWaiting) throw Error('Uma operação demo já está em andamento. Acompanhe a confirmação na janela.');
+      if (demo.action !== 'open' || demo.supplyWaiting) throw Error('Uma operação demo já está em andamento. Acompanhe a confirmação na janela.');
       demo.supplyWaiting = true;
       try { await demo.pending; } finally { demo.supplyWaiting = false; }
     }
@@ -292,6 +293,14 @@ async function prepareDemo(session, request, token) {
     await page.goto(DAPP, { waitUntil: 'domcontentloaded', timeout: 30000 });
   } else selectTab(session, registerTab(session, page).id);
   await page.bringToFront();
+  // Aave hides its header while scrolling. Bring the wallet controls back before
+  // checking connection; an off-screen header is not a disconnected wallet.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  // The user may have navigated to Markets/reserve details since opening. An
+  // operation always uses the native dashboard of this account's existing fork.
+  if (action !== 'open' && new URL(page.url()).pathname !== '/') {
+    await page.goto(DAPP, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  }
   // React as soon as either state is rendered; a new wallet should not sit
   // through a six-second timeout waiting for a connection it hasn't requested.
   await connectDemoWallet(page, stage);
@@ -299,7 +308,9 @@ async function prepareDemo(session, request, token) {
   // Aave hydrates the selected market after its initial mainnet render. A row
   // alone can be visible on mainnet before the fork has actually been selected.
   await page.getByText('FORK', { exact: true }).waitFor({ state: 'visible', timeout: 30000 });
-  const row = page.locator(`[data-cy="dashboardSupplyListItem_${asset}"]`);
+  const rowAsset = action === 'borrow' && asset === 'WETH' ? 'ETH' : ['repay','withdraw'].includes(action) && asset === 'ETH' ? 'WETH' : asset;
+  const row = page.locator(action === 'withdraw' ? `[data-cy^="dashboardSuppliedListItem_${rowAsset}_"]` :
+    `[data-cy="dashboard${action === 'borrow' ? 'Borrow' : action === 'repay' ? 'Borrowed' : 'Supply'}ListItem_${rowAsset}"]`);
   if (action === 'open') {
     await stage('Wallet conectada · preparando os dados da Aave…');
     await waitForDemoMarket(page, row, stage);
@@ -313,15 +324,43 @@ async function prepareDemo(session, request, token) {
     await stage('Wallet conectada · pronta para usar');
     return { ...metadata, opened: true, ready:true, completed: false };
   }
-  await row.waitFor({ state: 'visible', timeout: 150000 });
-  await stage(`1/4 · Selecionando o depósito de ${amount} ${asset} de teste`, 1600);
+  let check = await demoCall('/preflight', { owner, action, amount, asset }, token);
+  let conversion = null;
+  if (['supply','repay'].includes(action) && check.reason === 'insufficient_balance') {
+    await stage(`Preparando ${asset} com o saldo disponível da sua carteira…`);
+    conversion = await demoCall('/prepare-balance', { owner, asset, amount }, token);
+    if (conversion.converted) {
+      await stage(`Saldo convertido · atualizando ${asset} na Aave…`);
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+      await connectDemoWallet(page, stage);
+      await page.getByText('FORK', { exact: true }).waitFor({ state: 'visible', timeout: 30000 });
+      check = await demoCall('/preflight', { owner, action, amount, asset }, token);
+    } else check = { ...check, reason: conversion.reason || check.reason };
+  }
+  if (!check.allowed) {
+    await stage(check.reason === 'needs_collateral' ? 'Aave aberta · falta depositar garantia para pegar emprestado' : 'Aave aberta · confira o saldo ou limite disponível');
+    return { ...metadata, ...check, opened: true, ready: true, completed: false, blocked: true };
+  }
+  await row.waitFor({ state: 'visible', timeout: 90000 });
+  await stage(`1/4 · Selecionando ${({supply:'o depósito',borrow:'o empréstimo',repay:'o pagamento',withdraw:'o saque'})[action]} de ${amount} ${asset}`, 400);
   await row.scrollIntoViewIfNeeded();
-  await row.locator('button').filter({ hasText: /^Supply$/i }).click({ timeout: 30000 });
+  const button = row.locator('button').filter({ hasText: new RegExp(`^${({supply:'Supply',borrow:'Borrow',repay:'Repay',withdraw:'Withdraw'})[action]}$`,'i') });
+  if (await button.isDisabled()) {
+    return { ...metadata, ...check, opened: true, ready: true, completed: false, blocked: true, reason: 'unavailable' };
+  }
+  await button.click({ timeout: 10000 });
   const modal = page.locator('[data-cy="Modal"]');
   await modal.waitFor({ state: 'visible', timeout: 10000 });
-  await stage('2/4 · Preenchendo o valor na Aave', 1600);
+  if (['borrow','withdraw'].includes(action) && ['WETH','ETH'].includes(asset)) {
+    await modal.locator('[data-cy="wrappedSwitcher"] input').setChecked(asset === 'ETH');
+  }
+  if (action === 'repay' && asset === 'ETH') {
+    await modal.locator('[data-cy="assetSelect"]').click();
+    await page.getByRole('option').filter({ hasText: /^ETH(?:\s|$)/ }).click();
+  }
+  await stage('2/4 · Preenchendo o valor na Aave', 400);
   await modal.locator('input').first().fill(String(amount));
-  await stage('3/4 · Conferindo e confirmando na wallet demo', 2000);
+  await stage('3/4 · Conferindo e confirmando na carteira', 500);
   const approval = modal.locator('[data-cy="approvalButton"]');
   if (await approval.isVisible().catch(() => false)) await approval.click({ timeout: 60000 });
   await modal.locator('[data-cy="actionButton"]').click({ timeout: 60000 });
@@ -331,10 +370,13 @@ async function prepareDemo(session, request, token) {
   if (!tx || metadata.transactions.some(item => item.hash === tx.hash)) throw Error('Ainda não foi possível confirmar uma nova operação no fork.');
   const receipt = await demoCall('/rpc', { owner, request: { jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [tx.hash] } }, token);
   if (receipt.result?.status !== '0x1') throw Error('A operação não foi confirmada no fork.');
-  await stage('4/4 · Operação confirmada na rede simulada', 2200);
+  await stage('4/4 · Operação confirmada', 600);
   // Escape uses the normal modal control; the dashboard then reads the actual fork position.
   await modal.locator('[data-cy="closeButton"]').click({ timeout: 10000 });
-  await page.locator(`[data-cy^="dashboardSuppliedListItem_${asset}_"]`).waitFor({ state: 'visible', timeout: 30000 });
+  if (['supply','borrow'].includes(action)) {
+    const positionAsset=asset==='ETH'?'WETH':asset;
+    await page.locator(action === 'borrow' ? `[data-cy="dashboardBorrowedListItem_${positionAsset}"]` : `[data-cy^="dashboardSuppliedListItem_${positionAsset}_"]`).waitFor({ state: 'visible', timeout: 30000 });
+  }
   await stage('Posição aberta · Aave V3 em modo de demonstração');
-  return { ...after, opened: true, completed: true, asset, amount: String(amount), hash: tx.hash };
+  return { ...after, opened: true, completed: true, action, asset, amount: String(amount), hash: tx.hash, conversion };
 }

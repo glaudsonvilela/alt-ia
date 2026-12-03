@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+from decimal import Decimal, InvalidOperation
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,12 +24,15 @@ from cryptography.fernet import Fernet
 from eth_account import Account
 from eth_utils import keccak, to_checksum_address
 from fork_source import ForkSource, RpcPool
+from fork_exchange import prepare_balance
 
 CHAIN_ID = 31337
 POOL = '0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2'
 GATEWAY = '0xd01607c3c5ecaba394d8be377a08590149325722'
 WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2'
 USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
+WBTC = '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599'
+ASSETS = {'USDC':(USDC,6),'WBTC':(WBTC,8),'WETH':(WETH,18),'ETH':(WETH,18)}
 POOL_PROVIDER = '0x2f39d218133afab8f2b819b1066c7e434ad94e9e'
 UI_POOL = '0x2dad8162a989cd99d673de4425bb2298db1e1aa2'
 UI_INCENTIVES = '0xe3dff4052f0bf6134acb73beaE8fe2317d71f047'.lower()
@@ -102,7 +106,7 @@ def word(data, index):
     return value
 
 
-def validate_transaction(tx, address):
+def validate_transaction(tx, address, reserves=None, gateway_tokens=None):
     if not isinstance(tx,dict) or tx.get('from','').lower()!=address.lower():
         raise ValueError('Use a wallet de demonstração desta sessão.')
     if 'chainId' in tx and int(str(tx['chainId']),16 if str(tx['chainId']).startswith('0x') else 10)!=CHAIN_ID:
@@ -111,27 +115,40 @@ def validate_transaction(tx, address):
     if len(data)>4096 or not data.startswith('0x'):
         raise ValueError('Operação inválida.')
     int(data[2:] or '0',16)
+    assets=set(reserves) if reserves is not None else {WETH,USDC,WBTC}
     allowed={
-        GATEWAY:{selector('depositETH(address,address,uint16)')},
+        GATEWAY:{selector('depositETH(address,address,uint16)'),selector('borrowETH(address,uint256,uint256,uint16)'),
+                 selector('repayETH(address,uint256,uint256,address)'),selector('withdrawETH(address,uint256,address)')},
         POOL:{selector('supply(address,uint256,address,uint16)'),selector('borrow(address,uint256,uint256,uint16,address)'),
-              selector('repay(address,uint256,uint256,address)'),selector('withdraw(address,uint256,address)')},
-        WETH:{selector('approve(address,uint256)'),selector('deposit()')},
-        USDC:{selector('approve(address,uint256)')},
+              selector('repay(address,uint256,uint256,address)'),selector('withdraw(address,uint256,address)'),
+              selector('setUserUseReserveAsCollateral(address,bool)'),selector('setUserEMode(uint8)'),
+              selector('repayWithATokens(address,uint256,uint256)')},
+        **{asset:{selector('approve(address,uint256)')} for asset in assets},
+        WETH:{selector('approve(address,uint256)'),selector('deposit()'),selector('withdraw(uint256)')},
     }
+    if gateway_tokens:
+        allowed[gateway_tokens['aToken']]={selector('approve(address,uint256)')}
+        allowed[gateway_tokens['debtToken']]={selector('approveDelegation(address,uint256)')}
     if data[:10] not in allowed.get(target,set()):
-        raise ValueError('Esta primeira versão aceita apenas operações da Aave V3 com ETH, WETH e USDC.')
+        raise ValueError('Operação restrita aos ativos deste mercado da Aave V3.')
     if target==GATEWAY:
-        if '0x'+word(data,0)[-40:]!=POOL or '0x'+word(data,1)[-40:]!=address.lower():
+        recipient={selector('depositETH(address,address,uint16)'):1,selector('repayETH(address,uint256,uint256,address)'):3,
+                   selector('withdrawETH(address,uint256,address)'):2}.get(data[:10])
+        if '0x'+word(data,0)[-40:]!=POOL or recipient is not None and '0x'+word(data,recipient)[-40:]!=address.lower():
             raise ValueError('Destino da posição inválido.')
-    elif data[:10]==selector('approve(address,uint256)'):
-        if '0x'+word(data,0)[-40:]!=POOL: raise ValueError('Aprovação restrita ao pool da Aave V3.')
+    elif data[:10] in (selector('approve(address,uint256)'),selector('approveDelegation(address,uint256)')):
+        spender=GATEWAY if gateway_tokens and target in gateway_tokens.values() else POOL
+        if '0x'+word(data,0)[-40:]!=spender: raise ValueError('Aprovação restrita à Aave V3.')
     elif target==POOL:
-        if '0x'+word(data,0)[-40:] not in {WETH,USDC}: raise ValueError('Ativo ainda não disponível nesta demonstração.')
+        emode=data[:10]==selector('setUserEMode(uint8)')
+        if emode and int(word(data,0),16)>255: raise ValueError('Categoria inválida.')
+        if not emode and '0x'+word(data,0)[-40:] not in assets: raise ValueError('Ativo indisponível neste mercado.')
         recipient_index={selector('supply(address,uint256,address,uint16)'):2,
                          selector('withdraw(address,uint256,address)'):2,
                          selector('borrow(address,uint256,uint256,uint16,address)'):4,
-                         selector('repay(address,uint256,uint256,address)'):3}[data[:10]]
-        if '0x'+word(data,recipient_index)[-40:]!=address.lower(): raise ValueError('Use a própria wallet demo.')
+                         selector('repay(address,uint256,uint256,address)'):3}.get(data[:10])
+        if recipient_index is not None and '0x'+word(data,recipient_index)[-40:]!=address.lower(): raise ValueError('Use a própria wallet demo.')
+        if data[:10]==selector('setUserUseReserveAsCollateral(address,bool)') and int(word(data,1),16) not in (0,1): raise ValueError('Opção de garantia inválida.')
     value=int(str(tx.get('value','0x0')),16 if str(tx.get('value','0x0')).startswith('0x') else 10)
     if value<0 or value>100*10**18: raise ValueError('Valor fora do saldo de demonstração.')
     return {'to':to_checksum_address(target),'data':data,'value':value}
@@ -230,6 +247,86 @@ class Fork:
         return {**wallet_metadata(self.wallet),'fork_block':self.block,
                 'transactions':self.transactions[-10:],'clock_caught_up':self.clock_caught_up}
 
+    def assets(self):
+        # Discover the market's own reserves once per running fork. Token names
+        # supplied by the chat never authorize an arbitrary contract or approval.
+        with self.lock:
+            if getattr(self,'asset_cache',None) is not None: return self.asset_cache
+            raw=rpc(self.url,'eth_call',[{'to':POOL,'data':selector('getReservesList()')},'latest'])[2:]
+            count=int(raw[64:128],16)
+            if not 0<count<=256 or len(raw)<128+64*count: raise ValueError('Catálogo indisponível.')
+            addresses=['0x'+raw[128+i*64:192+i*64][-40:] for i in range(count)]
+            def metadata(address):
+                def read(signature):return rpc(self.url,'eth_call',[{'to':address,'data':selector(signature)},'latest'])[2:]
+                raw_symbol=read('symbol()')
+                if len(raw_symbol)==64: symbol=bytes.fromhex(raw_symbol).rstrip(b'\0').decode('ascii')
+                else:
+                    offset=int(raw_symbol[:64],16)*2;size=int(raw_symbol[offset:offset+64],16)
+                    if not 1<=size<=20: raise ValueError('Símbolo inválido.')
+                    symbol=bytes.fromhex(raw_symbol[offset+64:offset+64+size*2]).decode('ascii')
+                decimals=int(read('decimals()'),16)
+                if not 0<=decimals<=18 or not symbol: raise ValueError('Ativo inválido.')
+                return symbol.upper(),(address,decimals)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                items=list(pool.map(metadata,addresses))
+            assets=dict(items)
+            if len(assets)!=len(items): raise ValueError('Há símbolos duplicados; selecione o ativo no painel.')
+            self.asset_cache=assets
+            return assets
+
+    def preflight(self, action, asset, amount):
+        """Read actual fork balances/collateral before driving an enabled UI button.
+
+        This never supplies collateral, exchanges assets, or changes wallet state.
+        The Aave contract remains the final authority when submitting the action.
+        """
+        if action not in ('supply','borrow','repay','withdraw'):
+            raise ValueError('Operação inválida.')
+        assets=self.assets()
+        result={'action':action,'asset':asset,'amount':str(amount),'allowed':False}
+        entry=assets.get('WETH' if asset=='ETH' else asset)
+        if entry is None: return {**result,'reason':'unknown_asset','assets':sorted(assets)}
+        address,decimals=entry
+        try:
+            value=Decimal(str(amount));scaled=value*10**decimals
+            if not value.is_finite() or not 0<value<=100000 or scaled!=scaled.to_integral_value(): raise ValueError('Valor inválido.')
+            units=int(scaled)
+        except InvalidOperation: raise ValueError('Valor inválido.') from None
+        user=self.wallet.address[2:].lower().zfill(64)
+        def call(target,signature,args=''):
+            return rpc(self.url,'eth_call',[{'to':target,'data':selector(signature)+args},'latest'])
+        if action=='repay':
+            reserve=call(POOL,'getReserveData(address)',address[2:].zfill(64))[2:]
+            debt_token='0x'+reserve[10*64:11*64][-40:]
+            debt=int(call(debt_token,'balanceOf(address)',user),16)
+            if not debt:return {**result,'reason':'no_debt'}
+        if action in ('supply','repay'):
+            balance=int(rpc(self.url,'eth_getBalance',[self.wallet.address,'latest']) if asset=='ETH' else call(address,'balanceOf(address)',user),16)
+            return {**result,'allowed':balance>=units,'reason':'insufficient_balance' if balance<units else None,
+                    'balance':format(Decimal(balance)/10**decimals,'f')}
+        if action=='withdraw':
+            reserve=call(POOL,'getReserveData(address)',address[2:].zfill(64))[2:]
+            atoken='0x'+reserve[8*64:9*64][-40:]
+            supplied=int(call(atoken,'balanceOf(address)',user),16)
+            return {**result,'allowed':supplied>=units,'reason':'supply_limit' if units>supplied else None,
+                    'available':format(Decimal(supplied)/10**decimals,'f')}
+        account=call(POOL,'getUserAccountData(address)',user)[2:]
+        if len(account)<384: raise ValueError('Posição indisponível.')
+        collateral=int(account[:64],16);available=int(account[128:192],16)
+        if collateral==0:
+            # A deposited balance with its Collateral switch off is a different
+            # state from an empty wallet; don't send the user into another deposit.
+            reserve=call(POOL,'getReserveData(address)',address[2:].zfill(64))[2:]
+            atoken='0x'+reserve[8*64:9*64][-40:]
+            supplied=int(call(atoken,'balanceOf(address)',user),16)
+            return {**result,'reason':'collateral_disabled' if supplied else 'needs_collateral'}
+        oracle='0x'+call(POOL_PROVIDER,'getPriceOracle()')[-40:]
+        price=int(call(oracle,'getAssetPrice(address)',address[2:].zfill(64)),16)
+        if price<=0: raise ValueError('Preço indisponível.')
+        limit=available*10**decimals//price
+        return {**result,'allowed':units<=limit,'reason':'borrow_limit' if units>limit else None,
+                'available':format(Decimal(limit)/10**decimals,'f')}
+
     def request(self,method,params):
         # Reads run concurrently; signing and checkpoint writes stay serialized.
         self.last_used=time.monotonic()
@@ -242,23 +339,34 @@ class Fork:
             self.last_used=time.monotonic()
             if method in {'eth_accounts','eth_requestAccounts'}: return [self.wallet.address]
             if method=='eth_sendTransaction':
-                tx=validate_transaction(params[0],self.wallet.address)
-                if int(rpc(self.url,'eth_chainId'),16)!=CHAIN_ID: raise ValueError('Rede simulada inválida.')
-                gas=int(rpc(self.url,'eth_estimateGas',[{**tx,'from':self.wallet.address,'value':hex(tx['value'])}]),16)
-                if gas>3_000_000: raise ValueError('Operação muito complexa para esta demonstração.')
-                tx.update(chainId=CHAIN_ID,nonce=int(rpc(self.url,'eth_getTransactionCount',[self.wallet.address,'pending']),16),
-                          gas=min(3_000_000,int(gas*1.3)+50000),gasPrice=int(rpc(self.url,'eth_gasPrice'),16))
-                signed=self.wallet.sign_transaction(tx)
-                txhash=rpc(self.url,'eth_sendRawTransaction',['0x'+signed.raw_transaction.hex()])
-                self.transactions.append({'hash':txhash,'time':int(time.time()),'to':tx['to']})
-                self.checkpoint()
-                return txhash
+                reserves={a for a,_ in self.assets().values()}
+                target=str(params[0].get('to','')).lower();gateway_tokens=None
+                if target not in reserves and target not in (POOL,GATEWAY):
+                    raw=rpc(self.url,'eth_call',[{'to':POOL,'data':selector('getReserveData(address)')+WETH[2:].zfill(64)},'latest'])[2:]
+                    gateway_tokens={'aToken':'0x'+raw[8*64:9*64][-40:],'debtToken':'0x'+raw[10*64:11*64][-40:]}
+                tx=validate_transaction(params[0],self.wallet.address,reserves,gateway_tokens)
+                return self.send(tx)
             if method not in READ_METHODS: raise ValueError('Método não disponível para a wallet de demonstração.')
             if method=='eth_getLogs':
                 # Avoid a full-chain history crawl on a shared training service.
                 latest=int(rpc(self.url,'eth_blockNumber'),16)
                 params=[{**params[0],'fromBlock':hex(max(self.block,latest-1000)),'toBlock':'latest'}]
             return rpc(self.url,method,params)
+
+    def send(self,tx):
+        """Internal signer. Public RPC requests must pass validate_transaction first."""
+        with self.lock:
+            if int(rpc(self.url,'eth_chainId'),16)!=CHAIN_ID: raise ValueError('Rede simulada inválida.')
+            tx={**tx,'to':to_checksum_address(tx['to'])}
+            gas=int(rpc(self.url,'eth_estimateGas',[{**tx,'from':self.wallet.address,'value':hex(tx['value'])}]),16)
+            if gas>3_000_000: raise ValueError('Operação muito complexa para esta demonstração.')
+            tx.update(chainId=CHAIN_ID,nonce=int(rpc(self.url,'eth_getTransactionCount',[self.wallet.address,'pending']),16),
+                      gas=min(3_000_000,int(gas*1.3)+50000),gasPrice=int(rpc(self.url,'eth_gasPrice'),16))
+            signed=self.wallet.sign_transaction(tx)
+            txhash=rpc(self.url,'eth_sendRawTransaction',['0x'+signed.raw_transaction.hex()])
+            self.transactions.append({'hash':txhash,'time':int(time.time()),'to':tx['to']})
+            self.checkpoint()
+            return txhash
 
     def close(self):
         with self.lock:
@@ -345,9 +453,13 @@ class Handler(BaseHTTPRequestHandler):
                 metadata=wallet_metadata(wallet_for(owner,token))
                 warm_wallet(owner,token)
                 return self.respond(200,metadata)
-            if self.path not in ('/session','/rpc'): raise ValueError('Ação desconhecida.')
+            if self.path not in ('/session','/rpc','/preflight','/prepare-balance'): raise ValueError('Ação desconhecida.')
             fork=get_fork(owner,token)
             if self.path=='/session': return self.respond(200,fork.metadata())
+            if self.path=='/preflight':
+                return self.respond(200,fork.preflight(body.get('action'),body.get('asset'),body.get('amount')))
+            if self.path=='/prepare-balance':
+                return self.respond(200,prepare_balance(fork,body.get('asset'),body.get('amount'),rpc))
             if self.path=='/rpc':
                 requests=body['request']; batch=isinstance(requests,list)
                 if not batch: requests=[requests]

@@ -313,21 +313,43 @@ def run(task, session_id, api_key, context=None, demo_owner=None):
     context = safe_agent_context(context)
     demo = demo_request(task, context['history']) if demo_enabled() else None
     if demo:
-        if demo['action'] in ('invalid','unsupported'):
-            return {'reply':'🧪 Nesta primeira etapa, posso demonstrar depósitos de USDC na Aave V3. Sua carteira começa com 100.000 USDC de teste. Quanto você quer depositar?', 'mode':'agent'}
+        explanations = {
+            'invalid':'Informe um valor positivo e válido, por exemplo: “pegue emprestado 1.000 USDC na Aave”. Vou conferir o limite da sua carteira antes de operar.',
+            'clarify':'Continuamos na Aave V3. 🙂 Você quer depositar como garantia ou pegar emprestado? Diga o valor e o ativo, por exemplo: “borrow 1k USDC”.',
+            'unsupported':'Continuamos na Aave V3. Essa ação ainda não está automatizada pelo chat; posso abrir a Aave para você acompanhar sua posição. Você pode pedir depósitos e empréstimos dos ativos disponíveis nesse mercado, informando o valor e a moeda.',
+            'exchange_info':'Você pode pedir diretamente o depósito na moeda desejada, por exemplo: “deposite 0,01 WBTC na Aave”. Se faltar esse ativo, preparo o saldo por conversão automática usando o que já existe na carteira. O saldo inicial continua sendo US$100 mil no total, sujeito às taxas e variações de preço. Qual valor e moeda você quer depositar?',
+        }
+        if demo['action'] in explanations:
+            return {'reply':explanations[demo['action']], 'mode':'agent'}
         if not demo_owner: raise ValueError('Entre na sua conta para iniciar a demonstração.')
         state = worker_call('POST', session_path(session_id, '/demo-aave'), api_key,
                             {**demo,'owner':demo_owner}, timeout=360)
         result = state['result']
-        reply = (f"✅ Depositei {result['amount']} {result['asset']} de teste na Aave V3. A operação foi confirmada na rede simulada e a posição está no painel."
+        blocked = {
+            'needs_collateral':f"A Aave V3 está aberta com sua carteira. Para pegar {demo.get('amount','')} {demo.get('asset','')} emprestado, primeiro é preciso depositar um ativo elegível e ativá-lo como garantia. Ter USDC na carteira ainda não cria essa garantia. 🙂 Qual ativo você quer usar como garantia na Aave V3?",
+            'collateral_disabled':'Você já tem esse ativo depositado na Aave V3, mas ainda não tem garantia ativa. Confira a chave Collateral no depósito e as condições do mercado. O saldo depositado sozinho não libera o empréstimo. Nenhum borrow foi feito.',
+            'unknown_asset':f"Não encontrei {result.get('asset','esse ativo')} entre os ativos desse mercado da Aave V3. Informe o símbolo que aparece no painel; vou conferir se há empréstimo disponível.",
+            'conversion_unavailable':'Não consegui preparar esse ativo com o saldo disponível e a liquidez do fork. Nenhum depósito foi feito. Você pode usar um valor menor ou conferir os ativos que já estão na carteira.',
+            'borrow_limit':f"Esse valor ultrapassa o limite atual da sua posição na Aave V3: {result.get('available','—')} {result.get('asset','')}. Nenhum empréstimo foi feito. Você pode reduzir o valor ou depositar mais garantia.",
+            'supply_limit':f"Você tem {result.get('available','—')} {result.get('asset','')} depositados na Aave V3. O saque pedido ultrapassa esse saldo. Nenhum saque foi feito.",
+            'no_debt':'Não há dívida desse ativo para quitar na Aave V3. Sua carteira continua aberta no painel.',
+            'insufficient_balance':f"Sua carteira tem {result.get('balance','—')} {result.get('asset','')} disponíveis para depositar na Aave V3. Nenhuma operação foi feita. Para usar outro ativo, primeiro é preciso tê-lo nessa carteira.",
+            'unavailable':'A Aave V3 está aberta, mas esse ativo não está liberado para a operação neste momento. Confira o limite e os avisos no painel; nenhuma operação foi feita.',
+        }
+        reply = (blocked.get(result.get('reason'),'Não foi possível liberar essa operação na Aave V3.')
+                 if result.get('blocked') else
+                 f"✅ {dict(borrow='Peguei emprestado',supply='Depositei',repay='Paguei',withdraw='Retirei').get(result.get('action'),'Depositei')} {result['amount']} {result['asset']} na Aave V3. A operação foi confirmada no fork e a posição está no painel."
                  if result.get('completed') else
                  '🧪 A operação demo já está em andamento. Você pode acompanhar o passo a passo na janela da Aave.'
-                 if result.get('pending_action') == 'supply' else
+                 if result.get('pending_action') in ('supply','borrow','repay','withdraw') else
                  '🧪 Abrindo a Aave V3 e conectando sua wallet demo. Você pode acompanhar na janela enquanto ela carrega.'
                  if result.get('starting') else
                  '🧪 Abri a Aave V3 com sua wallet demo conectada. Estou preparando os dados do mercado em segundo plano; você pode acompanhar na janela. A carteira começa com 100.000 USDC de teste.'
                  if result.get('ready') is False else
                  '🧪 Sua wallet demo está conectada à Aave V3. Ela começa com 100.000 USDC de teste e preserva suas operações entre acessos. Quanto você quer depositar para acompanhar o passo a passo?')
+        if result.get('completed') and result.get('conversion',{}):
+            conversion=result['conversion']
+            reply += f"\n\nUsei {conversion['spent']} {conversion['from_asset']} do saldo existente para preparar {conversion['received']} {conversion['asset']}."
         return {'reply':reply, 'mode':'agent','url':state.get('url'),'demo':state.get('demo'),
                 'tabs':state.get('tabs',[]),'speech':reply}
     targets = direct_dapps(task)

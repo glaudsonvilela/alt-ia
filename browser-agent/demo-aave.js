@@ -65,6 +65,7 @@ function installWallet({ address, chainId, rpcUrl }) {
       if (method === 'wallet_watchAsset') return true;
       const response = await window.altIaDemoRpc({ jsonrpc: '2.0', id: Date.now(), method, params });
       if (response.error) throw Object.assign(Error(response.error.message), { code: response.error.code });
+      if (method === 'eth_sendTransaction') window.dispatchEvent(new Event('altia:balance-changed'));
       return response.result;
     },
     sendAsync(payload, callback) { this.request(payload).then(result => callback(null, { ...payload, result }), callback); },
@@ -78,6 +79,52 @@ function installWallet({ address, chainId, rpcUrl }) {
   announce();
   window.addEventListener('DOMContentLoaded', () => {
     window.dispatchEvent(new Event('ethereum#initialized'));
+    // ConnectKit's profile displays only the native gas token. Add the actual
+    // USDC balance beside it; initial funding metadata is never a live balance.
+    let balance = null, pending = false, checkedAt = 0, failed = false, scheduled;
+    const findHeading = () => [...document.querySelectorAll('[role="dialog"] h1')].find(node => {
+      const text = node.textContent.trim().toLowerCase();
+      return text.startsWith(address.slice(0, 6).toLowerCase()) && text.includes(address.slice(-4).toLowerCase());
+    });
+    const render = () => {
+      const heading = findHeading(); if (!heading) return;
+      let box = heading.parentElement.querySelector('[data-altia-usdc]');
+      if (!box) {
+        box = document.createElement('div'); box.dataset.altiaUsdc = 'true';
+        box.setAttribute('role', 'status');
+        // Keep ConnectKit's measured panel geometry. Its ETH line has 22 px
+        // bottom padding, enough for a second compact balance line.
+        heading.style.position = 'relative';
+        const native = heading.nextElementSibling;
+        if (native) { native.style.transform = 'translateY(19px)'; native.style.fontSize = '12px'; }
+        box.style.cssText = 'position:absolute;top:calc(100% + 6px);left:0;width:100%;pointer-events:none;text-align:center;line-height:21px;color:var(--ck-body-color);font-size:16px;font-weight:600';
+        const amount = document.createElement('div'), caption = document.createElement('div');
+        caption.style.cssText = 'display:none';
+        box.append(amount, caption); heading.append(box);
+      }
+      const amount = failed ? 'USDC indisponível' : balance === null ? 'Consultando USDC…' : `${new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(balance)} USDC`;
+      const caption = failed && balance !== null ? 'Último saldo consultado' : 'Disponível na carteira · ETH para taxas abaixo';
+      box.title = caption;
+      if (box.children[0].textContent !== amount) box.children[0].textContent = amount;
+      if (box.children[1].textContent !== caption) box.children[1].textContent = caption;
+    };
+    const refresh = async (force = false) => {
+      if (pending || (!force && Date.now() - checkedAt < 15000)) return;
+      pending = true; checkedAt = Date.now();
+      try {
+        const result = await window.altIaDemoRpc({ jsonrpc: '2.0', id: 7001, method: 'eth_call',
+          params: [{ to: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', data: '0x70a08231' + address.slice(2).toLowerCase().padStart(64, '0') }, 'latest'] });
+        if (result.error || !/^0x[0-9a-f]+$/i.test(result.result || '')) throw Error('Balance unavailable');
+        balance = Number(BigInt(result.result)) / 1e6; failed = false;
+      } catch { failed = true; }
+      finally { pending = false; render(); }
+    };
+    new MutationObserver(() => {
+      if (!scheduled) scheduled = setTimeout(() => { scheduled = null; render(); if (findHeading()) void refresh(); }, 100);
+    }).observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('altia:balance-changed', () => { void refresh(true); });
+    setInterval(() => { if (findHeading()) void refresh(); }, 15000);
+    void refresh();
   });
 }
 

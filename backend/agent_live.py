@@ -45,10 +45,12 @@ def open_live(worker, session_id, token, key):
 
 
 def relay_live(client, upstream, authorized, lifetime=300):
-    """No application queue: the worker permits only two unacknowledged frames."""
+    """No application queue: the worker bounds unacknowledged frames to 2–6."""
     deadline = time.monotonic() + lifetime
     next_auth = time.monotonic() + 15
     client.settimeout(5)
+    if client.family in (socket.AF_INET, socket.AF_INET6):
+        client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     upstream.settimeout(5)
     try:
         while time.monotonic() < deadline:

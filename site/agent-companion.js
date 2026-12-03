@@ -1,4 +1,4 @@
-import { AgentLive } from './agent-live.js?v=2';
+import { AgentLive } from './agent-live.js?v=3';
 const channel = new BroadcastChannel('alt-ia-agent-companion');
 const preview = document.querySelector('#preview');
 const videoFrame = document.querySelector('#video');

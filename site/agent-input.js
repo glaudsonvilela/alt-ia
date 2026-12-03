@@ -7,6 +7,8 @@ export class AgentInput {
     this.sendBatch = sendBatch;
     this.pending = [];
     this.sending = false;
+    this.motion = new Set();
+    this.generation = 0;
   }
   push(path, payload) {
     // Hover is replaceable. It must never sit between two wheel events and
@@ -28,9 +30,40 @@ export class AgentInput {
   async flush() {
     if (this.sending) return;
     this.sending = true;
+    const generation = this.generation;
+    let motionError;
     try {
-      while (this.pending.length) {
-        if (this.sendBatch) await this.sendBatch(this.pending.splice(0, 12));
+      while ((this.pending.length || this.motion.size || motionError) && generation === this.generation) {
+        if (motionError) throw motionError;
+        if (!this.pending.length) {
+          await Promise.race([Promise.all(this.motion), new Promise(resolve => setTimeout(resolve, 16))]);
+          continue;
+        }
+        if (this.sendBatch) {
+          const isMotion = item => ['scroll', 'manual-move'].includes(item.path);
+          if (isMotion(this.pending[0])) {
+            // Keep movement flowing during network round trips. Only continuous
+            // motion may overlap; clicks/typing are barriers and never replay.
+            if (this.motion.size >= 8) await Promise.race(this.motion);
+            if (motionError) throw motionError;
+            if (generation !== this.generation) break;
+            const end = this.pending.findIndex(item => !isMotion(item));
+            const actions = this.pending.splice(0, Math.min(end < 0 ? this.pending.length : end, 12));
+            const request = this.sendBatch(actions).catch(error => { motionError ||= error; });
+            this.motion.add(request);
+            request.finally(() => this.motion.delete(request)).catch(() => {});
+            // Let new events form the next frame-sized batch instead of
+            // waiting for a receipt from the other side of the internet.
+            if (!this.pending.length) await Promise.race([
+              request, new Promise(resolve => setTimeout(resolve, 16)),
+            ]);
+          } else {
+            await Promise.all(this.motion);
+            if (motionError) throw motionError;
+            if (generation !== this.generation) break;
+            await this.sendBatch(this.pending.splice(0, 12));
+          }
+        }
         else {
           const { path, payload } = this.pending.shift();
           await this.send(path, payload);
@@ -40,9 +73,13 @@ export class AgentInput {
       // Never replay delayed clicks/keystrokes against an expired/replaced page.
       this.pending.length = 0;
       this.onError(error);
-    } finally { this.sending = false; }
+    } finally {
+      this.sending = false;
+      if (this.pending.length && !this.timer) this.timer = setTimeout(() => { this.timer = null; void this.flush(); }, 16);
+    }
   }
   clear() {
+    ++this.generation;
     clearTimeout(this.timer);
     this.timer = null;
     this.pending.length = 0;

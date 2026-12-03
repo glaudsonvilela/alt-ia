@@ -18,16 +18,21 @@ export class BrowserStream {
   }
   get viewers() { return this.clients.size + this.sockets.size; }
   addSocket(ws) {
-    const viewer = { outstanding: new Map(), sent: 0, ackAt: Date.now() };
+    const viewer = { outstanding: new Map(), sent: 0, ackAt: Date.now(), credits: 2, minRtt: Infinity, controlling: 0, width: 1280 };
     this.sockets.set(ws, viewer);
     ws.on('error', () => {});
     ws.on('close', () => { this.sockets.delete(ws); if (!this.viewers) void this.stop(); });
     ws.on('message', (raw, binary) => {
       try {
         const message = !binary && JSON.parse(raw.toString());
+        if (message?.type === 'view' && Number.isFinite(message.width)) {
+          viewer.width = Math.max(640, Math.min(1280, Math.ceil(message.width / 64) * 64));
+          void this.sync(); return;
+        }
         if (message?.type === 'input' && Number.isInteger(message.id)) {
-          if (viewer.controlling) return ws.close(1008, 'Entrada ocupada.');
-          viewer.controlling = true;
+          const motion = Array.isArray(message.actions) && message.actions.every(action => ['scroll', 'manual-move'].includes(action.path));
+          if (viewer.controlling >= (motion ? 8 : 1)) return ws.close(1008, 'Entrada ocupada.');
+          ++viewer.controlling;
           const page = this.session.page;
           const run = this.inputTail.then(async () => {
             if (ws.readyState !== 1 || page !== this.session.page) throw Error('A página mudou. Tente novamente.');
@@ -40,10 +45,16 @@ export class BrowserStream {
           });
           this.inputTail = run.catch(error => {
             if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'input-result', id: message.id, error: error.message === 'O agente ainda está navegando.' ? error.message : 'Não consegui aplicar esse comando. Tente novamente.' }));
-          }).finally(() => { viewer.controlling = false; });
+          }).finally(() => { --viewer.controlling; });
           return;
         }
         if (message?.type !== 'ack' || !Number.isInteger(message.id) || !viewer.outstanding.has(message.id)) return;
+        const rtt = Date.now() - viewer.outstanding.get(message.id);
+        viewer.minRtt = Math.min(viewer.minRtt, rtt);
+        // Two fixed credits cap a 90 ms connection at ~22 fps. Fill only the
+        // measured link delay, bounded to six frames. A growing delay must
+        // reduce this window, never authorize a larger backlog.
+        viewer.credits = rtt > viewer.minRtt + 100 ? 2 : Math.min(6, Math.max(2, Math.ceil(viewer.minRtt / 16.67) + 1));
         for (const id of viewer.outstanding.keys()) if (id <= message.id) viewer.outstanding.delete(id);
         viewer.ackAt = Date.now();
         this.sendSocket(ws, viewer);
@@ -56,7 +67,7 @@ export class BrowserStream {
   sendSocket(ws, viewer) {
     // Credits are returned only after the actual viewer decodes/displays a
     // frame. This bounds queues through Python, nginx and the public network.
-    if (!this.lastFrame || viewer.sent === this.sequence || viewer.outstanding.size >= 2 || ws.readyState !== 1 || ws.bufferedAmount > 128 * 1024) return;
+    if (!this.lastFrame || viewer.sent === this.sequence || viewer.outstanding.size >= viewer.credits || ws.readyState !== 1 || ws.bufferedAmount > 128 * 1024) return;
     const header = Buffer.alloc(12);
     header.writeUInt32BE(this.sequence); header.writeDoubleBE(this.frameTime, 4);
     viewer.sent = this.sequence;
@@ -102,7 +113,8 @@ export class BrowserStream {
   }
   async sync() {
     if (this.session.page.isClosed()) { await this.close(); return; }
-    if (this.syncing || !this.viewers || this.page === this.session.page) return;
+    const width = this.clients.size ? 1280 : Math.max(640, ...[...this.sockets.values()].map(viewer => viewer.width));
+    if (this.syncing || !this.viewers || (this.page === this.session.page && this.width === width)) return;
     this.syncing = true;
     const generation = ++this.generation;
     const old = this.cdp;
@@ -116,6 +128,7 @@ export class BrowserStream {
       if (generation !== this.generation || !this.viewers) { await cdp.detach(); return; }
       this.cdp = cdp;
       this.page = page;
+      this.width = width;
       await page.bringToFront();
       cdp.on('Page.screencastFrame', ({ data, sessionId }) => {
         // Ack immediately; an off-screen/slow client must not stall Chromium.
@@ -123,7 +136,7 @@ export class BrowserStream {
         if (generation === this.generation && page === this.session.page) this.publish(Buffer.from(data, 'base64'));
       });
       await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 65,
-        maxWidth: 1280, maxHeight: 720, everyNthFrame: 1 });
+        maxWidth: width, maxHeight: Math.round(width * 9 / 16), everyNthFrame: 1 });
     } catch {
       this.page = null;
       for (const response of this.clients) response.end();

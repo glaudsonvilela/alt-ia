@@ -1,4 +1,21 @@
 export const MANUAL_ACTIONS = new Set(['manual-click', 'manual-move', 'type', 'key', 'scroll']);
+const wheelChannels = new WeakMap();
+async function wheelAt(session, x, y, dx, dy) {
+  const page = session.page;
+  let channel = wheelChannels.get(page);
+  if (!channel) {
+    channel = session.context.newCDPSession(page);
+    wheelChannels.set(page, channel);
+    page.once?.('close', () => wheelChannels.delete(page));
+  }
+  try {
+    // Wheel events already carry their target point. A separate mouse.move
+    // waits for an extra compositor frame for every scroll event.
+    await (await channel).send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel', x, y, deltaX: dx, deltaY: dy, modifiers: 0,
+    });
+  } catch (error) { wheelChannels.delete(page); throw error; }
+}
 export async function manualInput(session, action, data) {
   if (!MANUAL_ACTIONS.has(action)) throw Error('Ação inválida.');
   if (action === 'manual-click' || action === 'manual-move') {
@@ -23,9 +40,9 @@ export async function manualInput(session, action, data) {
       if (data.x !== undefined || data.y !== undefined) {
         const x = Number(data.x), y = Number(data.y);
         if (![x, y].every(Number.isFinite) || x < 0 || x > 1280 || y < 0 || y > 720) throw Error('Posição inválida.');
-        await session.page.mouse.move(x, y);
-      }
-      if (dx || dy) await session.page.mouse.wheel(dx, dy);
+        if (dx || dy) await wheelAt(session, x, y, dx, dy);
+        session.cursor = { x, y };
+      } else if (dx || dy) await session.page.mouse.wheel(dx, dy);
       session.status = 'Rolando a página';
 
   }

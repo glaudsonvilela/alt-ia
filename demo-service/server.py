@@ -267,7 +267,7 @@ class Fork:
                 self.process.terminate();self.process.wait(timeout=8);self.source.close()
 
 
-forks={}; manager_lock=threading.Lock()
+forks={}; manager_lock=threading.Lock(); fork_start_lock=threading.Lock()
 warm_pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='demo-warm')
 warming=set(); warm_lock=threading.Lock()
 
@@ -286,14 +286,26 @@ def dashboard_calls(address):
 
 def get_fork(owner,token):
     validate_owner(owner)
+    # Opening/restoring one account can take seconds. Never hold the registry
+    # lock across that work: existing accounts must keep reading and scrolling.
     with manager_lock:
-        if owner not in forks:
+        if owner in forks:
+            forks[owner].last_used=time.monotonic()
+            return forks[owner]
+    with fork_start_lock:
+        with manager_lock:
+            if owner in forks:
+                forks[owner].last_used=time.monotonic()
+                return forks[owner]
+            evicted=None
             if len(forks)>=4:
                 oldest=min(forks,key=lambda key:forks[key].last_used)
                 if time.monotonic()-forks[oldest].last_used<300: raise ValueError('As demonstrações estão ocupadas. Tente em instantes.')
-                forks[oldest].close(); del forks[oldest]
-            forks[owner]=Fork(owner,token)
-        return forks[owner]
+                evicted=forks.pop(oldest)
+        if evicted: evicted.close()
+        created=Fork(owner,token)
+        with manager_lock: forks[owner]=created
+        return created
 
 
 def warm_wallet(owner,token):

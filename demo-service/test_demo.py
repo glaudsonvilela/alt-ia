@@ -3,10 +3,36 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 import server as s
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from fork_source import ForkSource, RpcPool, RpcRateLimited
 
 
 class DemoSafetyTest(unittest.TestCase):
+    def test_cold_wallet_does_not_block_existing_wallet_and_starts_once(self):
+        started=threading.Event();release=threading.Event()
+        ready=unittest.mock.Mock(last_used=s.time.monotonic())
+        created=unittest.mock.Mock(last_used=s.time.monotonic())
+        def create(*args):
+            started.set();self.assertTrue(release.wait(3));return created
+        with patch.object(s,'forks',{'a'*64:ready}),patch.object(s,'Fork',side_effect=create) as factory,ThreadPoolExecutor(3) as pool:
+            first=pool.submit(s.get_fork,'b'*64,'test-token')
+            self.assertTrue(started.wait(1))
+            duplicate=pool.submit(s.get_fork,'b'*64,'test-token')
+            try:
+                existing=pool.submit(s.get_fork,'a'*64,'test-token')
+                self.assertIs(existing.result(timeout=.3),ready)
+            finally:release.set()
+            self.assertIs(first.result(),created);self.assertIs(duplicate.result(),created)
+            factory.assert_called_once()
+
+    def test_failed_start_can_retry_without_losing_existing_wallet(self):
+        ready=unittest.mock.Mock(last_used=s.time.monotonic());created=unittest.mock.Mock()
+        with patch.object(s,'forks',{'a'*64:ready}),patch.object(s,'Fork',side_effect=[ValueError('offline'),created]):
+            with self.assertRaises(ValueError):s.get_fork('b'*64,'test-token')
+            self.assertIs(s.get_fork('a'*64,'test-token'),ready)
+            self.assertIs(s.get_fork('b'*64,'test-token'),created)
+
     def test_public_rate_limit_has_bounded_backoff(self):
         pool=RpcPool('https://example.com');result={'result':'0x1'}
         with patch.object(pool,'_request_once',side_effect=[RpcRateLimited(),result]) as request,patch('fork_source.time.sleep') as sleep:

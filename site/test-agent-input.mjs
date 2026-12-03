@@ -2,6 +2,43 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentInput, remotePoint, wheelPixels } from './agent-input.js';
 
+test('wheel input streams ahead of network receipts, bounded, with a click barrier', async () => {
+  const batches = []; const releases = [];
+  const input = new AgentInput(null, assert.fail, actions => {
+    batches.push(actions); return new Promise(resolve => releases.push(resolve));
+  });
+  input.push('scroll', { x: 100, y: 200, dx: 0, dy: 10 });
+  const done = input.flush();
+  for (let i = 0; i < 8; i++) {
+    await new Promise(resolve => setTimeout(resolve, 18));
+    input.push('scroll', { x: 100, y: 200, dx: 0, dy: 10 });
+  }
+  assert.equal(batches.length, 8); // The previous transport stopped at one.
+  input.push('manual-click', { x: 100, y: 200 });
+  releases.splice(0).forEach(release => release());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(batches.every(batch => batch.every(item => item.path === 'scroll')));
+  releases.splice(0).forEach(release => release());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(batches.at(-1)[0].path, 'manual-click');
+  releases.splice(0).forEach(release => release());
+  await done; input.clear();
+  assert.equal(batches.flat().filter(a => a.path === 'scroll').reduce((sum, a) => sum + a.payload.dy, 0), 90);
+});
+
+test('failed pipelined movement prevents a later click from being sent', async () => {
+  const batches = []; let reject;
+  const errors = [];
+  const input = new AgentInput(null, error => errors.push(error), actions => {
+    batches.push(actions); return new Promise((_, fail) => { reject = fail; });
+  });
+  input.push('scroll', { x: 10, y: 10, dx: 0, dy: 10 });
+  const done = input.flush();
+  input.push('manual-click', { x: 10, y: 10 });
+  reject(Error('disconnected')); await done; input.clear();
+  assert.equal(batches.length, 1); assert.equal(errors.length, 1);
+});
+
 test('interleaved hover and wheel jitter cannot create seconds of queued requests', async () => {
   const sent = []; let release;
   const gate = new Promise(resolve => { release = resolve; });

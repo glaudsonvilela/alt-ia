@@ -14,14 +14,30 @@ export class AgentLive {
       image.removeAttribute('src'); delete image.dataset.liveReady;
     }
     this.surfaces = surfaces;
+    this.resize?.disconnect();
     if (!surfaces.length) { this.stop(); return; }
+    this.resize ||= new ResizeObserver(() => {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = setTimeout(() => this.reportSize(), 150);
+    });
+    for (const image of surfaces) this.resize.observe(image);
+    this.reportSize();
     if (this.url) for (const image of surfaces) if (image.src !== this.url) image.src = this.url;
     if (!this.socket && !this.retry) this.connect();
+  }
+  reportSize() {
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    const width = Math.max(640, ...this.surfaces.map(image => {
+      const rect = image.getBoundingClientRect();
+      return Math.min(rect.width, rect.height * 16 / 9) * Math.min(image.ownerDocument.defaultView.devicePixelRatio || 1, 1.5);
+    }));
+    this.socket.send(JSON.stringify({ type: 'view', width }));
   }
   connect() {
     const generation = ++this.generation;
     const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/agent/live`);
     this.socket = socket; socket.binaryType = 'arraybuffer';
+    socket.onopen = () => this.reportSize();
     socket.onmessage = event => {
       if (generation !== this.generation) return;
       if (typeof event.data === 'string') {
@@ -111,6 +127,7 @@ export class AgentLive {
   stop() {
     ++this.generation;
     clearTimeout(this.retry); this.retry = null;
+    clearTimeout(this.resizeTimer);this.resize?.disconnect();
     this.socket?.close(); this.socket = null; this.pending = null;
     this.cancelInput();
     if (this.url) URL.revokeObjectURL(this.url);

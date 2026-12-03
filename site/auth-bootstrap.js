@@ -2,7 +2,7 @@ const pendingKey = 'alt-ia-pending-action';
 
 function loadChat() {
   const script = document.createElement('script');
-  script.src = '/app.js?v=119';
+  script.src = '/app.js?v=121';
   script.onload = () => {
     if (!window.altIaAuthenticated) return;
     let pending;

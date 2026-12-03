@@ -97,16 +97,18 @@ test('switches capture target and rejects stale frames from the previous tab', a
   assert.ok(cds[0].detached);await stream.close();assert.ok(viewer.destroyed);
 });
 
-test('capture follows the largest visible pane without changing dApp coordinates', async () => {
+test('small panes keep a 720p source without restarting capture or changing dApp coordinates', async () => {
   const {stream,cds,session}=fixture();const page=session.page;
   const socket=new Socket();stream.addSocket(socket);
   await new Promise(r=>setTimeout(r,5));
   socket.emit('message',Buffer.from('{"type":"view","width":720}'),false);
   await new Promise(r=>setTimeout(r,5));
   const call=cds.at(-1).calls.find(([method])=>method==='Page.startScreencast');
-  assert.equal(call[1].maxWidth,768);assert.equal(call[1].maxHeight,432);
+  assert.equal(call[1].maxWidth,1280);assert.equal(call[1].maxHeight,720);
+  assert.equal(call[1].quality,80);assert.equal(cds.length,1);
   assert.equal(session.page,page);
   const big=new Socket();stream.addSocket(big);await new Promise(r=>setTimeout(r,5));
   assert.equal(cds.at(-1).calls.find(([m])=>m==='Page.startScreencast')[1].maxWidth,1280);
+  assert.equal(cds.length,1);
   await stream.close();
 });

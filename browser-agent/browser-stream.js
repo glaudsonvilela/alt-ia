@@ -18,17 +18,16 @@ export class BrowserStream {
   }
   get viewers() { return this.clients.size + this.sockets.size; }
   addSocket(ws) {
-    const viewer = { outstanding: new Map(), sent: 0, ackAt: Date.now(), credits: 2, minRtt: Infinity, controlling: 0, width: 1280 };
+    const viewer = { outstanding: new Map(), sent: 0, ackAt: Date.now(), credits: 2, minRtt: Infinity, controlling: 0 };
     this.sockets.set(ws, viewer);
     ws.on('error', () => {});
     ws.on('close', () => { this.sockets.delete(ws); if (!this.viewers) void this.stop(); });
     ws.on('message', (raw, binary) => {
       try {
         const message = !binary && JSON.parse(raw.toString());
-        if (message?.type === 'view' && Number.isFinite(message.width)) {
-          viewer.width = Math.max(640, Math.min(1280, Math.ceil(message.width / 64) * 64));
-          void this.sync(); return;
-        }
+        // Older viewers report pane dimensions. Keep the source at 720p even
+        // in a small pane: downsampling here blurs text when the user expands it.
+        if (message?.type === 'view' && Number.isFinite(message.width)) return;
         if (message?.type === 'input' && Number.isInteger(message.id)) {
           const motion = Array.isArray(message.actions) && message.actions.every(action => ['scroll', 'manual-move'].includes(action.path));
           if (viewer.controlling >= (motion ? 8 : 1)) return ws.close(1008, 'Entrada ocupada.');
@@ -113,7 +112,7 @@ export class BrowserStream {
   }
   async sync() {
     if (this.session.page.isClosed()) { await this.close(); return; }
-    const width = this.clients.size ? 1280 : Math.max(640, ...[...this.sockets.values()].map(viewer => viewer.width));
+    const width = 1280;
     if (this.syncing || !this.viewers || (this.page === this.session.page && this.width === width)) return;
     this.syncing = true;
     const generation = ++this.generation;
@@ -135,8 +134,8 @@ export class BrowserStream {
         void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
         if (generation === this.generation && page === this.session.page) this.publish(Buffer.from(data, 'base64'));
       });
-      await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 65,
-        maxWidth: width, maxHeight: Math.round(width * 9 / 16), everyNthFrame: 1 });
+      await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 80,
+        maxWidth: width, maxHeight: 720, everyNthFrame: 1 });
     } catch {
       this.page = null;
       for (const response of this.clients) response.end();

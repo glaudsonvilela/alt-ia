@@ -127,8 +127,11 @@ Se a interface mudar, validar novamente conexão, aprovação, depósito e saldo
 
 ## Transmissão da janela
 
-`browser-stream.js` transmite quadros do compositor de Chromium por MJPEG, sem
-esperar o polling de status. Há uma captura por sessão, compartilhada pelas janelas.
+`browser-stream.js` transmite quadros JPEG do compositor de Chromium por WebSocket
+(MJPEG como alternativa), sem esperar o polling de status. A origem permanece em
+1280×720 com qualidade JPEG 80 mesmo quando a mini janela é menor. Redimensionar
+a janela não reinicia nem reduz a resolução da captura. Há uma captura por sessão,
+compartilhada pelas janelas.
 Clientes lentos descartam quadros em vez de acumular atraso; a captura termina
 quando não há espectadores. A API autentica o stream e o proxy desativa buffering.
 Testes no servidor mediram 58–60 fps em animação contínua a 1280×720; a taxa efetiva

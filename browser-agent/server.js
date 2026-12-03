@@ -277,7 +277,7 @@ const server = http.createServer(async (req, res) => {
         const promise = (async () => {
           if (!session.cdp) session.cdp = await session.context.newCDPSession(page);
           const frame = await session.cdp.send('Page.captureScreenshot', {
-            format: 'jpeg', quality: 48, captureBeyondViewport: false, fromSurface: true,
+            format: 'jpeg', quality: 80, captureBeyondViewport: false, fromSurface: true,
           });
           return Buffer.from(frame.data, 'base64');
         })();
